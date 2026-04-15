@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MESS — Query SKG-IF API</title>
+  <style>
+    :root {
+      --blue: #1a56a0;
+      --blue-light: #e8f0fb;
+      --green: #1a7a4a;
+      --green-light: #e6f4ec;
+      --gray: #6b7280;
+      --gray-light: #f3f4f6;
+      --border: #d1d5db;
+      --red: #b91c1c;
+      --red-light: #fee2e2;
+      --text: #111827;
+      --radius: 8px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, sans-serif; color: var(--text); background: #f9fafb; min-height: 100vh; }
+
+    header {
+      background: var(--blue);
+      color: #fff;
+      padding: 16px 24px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    header h1 { font-size: 1.2rem; font-weight: 700; letter-spacing: 0.02em; }
+    header span { font-size: 0.85rem; opacity: 0.8; }
+    nav { display: flex; gap: 12px; margin-left: auto; }
+    nav a { color: rgba(255,255,255,0.85); text-decoration: none; font-size: 0.85rem; padding: 4px 10px; border-radius: 4px; }
+    nav a:hover, nav a.active { background: rgba(255,255,255,0.2); color: #fff; }
+
+    .toolbar {
+      background: #fff;
+      border-bottom: 1px solid var(--border);
+      padding: 14px 24px;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .toolbar input[type="text"] {
+      flex: 1;
+      min-width: 200px;
+      max-width: 420px;
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      font-size: 0.95rem;
+    }
+    .toolbar input[type="text"]:focus { outline: 2px solid var(--blue); border-color: transparent; }
+    .toolbar button {
+      padding: 8px 20px;
+      background: var(--blue);
+      color: #fff;
+      border: none;
+      border-radius: var(--radius);
+      font-size: 0.95rem;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .toolbar button:hover { background: #154a88; }
+    .toolbar button:disabled { opacity: 0.5; cursor: default; }
+    .toolbar-sep { width: 1px; height: 28px; background: var(--border); margin: 0 4px; }
+    .toolbar-label { font-size: 0.82rem; font-weight: 600; color: var(--gray); text-transform: uppercase; letter-spacing: 0.05em; }
+    .source-btn {
+      padding: 5px 14px;
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      background: #fff;
+      font-size: 0.82rem;
+      cursor: pointer;
+      color: var(--gray);
+      font-weight: 500;
+    }
+    .source-btn:hover { border-color: var(--blue); color: var(--blue); }
+    .source-btn.active { background: var(--blue); color: #fff; border-color: var(--blue); font-weight: 600; }
+    .filter-toggle {
+      font-size: 0.82rem;
+      color: var(--blue);
+      cursor: pointer;
+      text-decoration: underline;
+      white-space: nowrap;
+    }
+    .filter-row {
+      display: none;
+      width: 100%;
+      padding-top: 8px;
+      gap: 8px;
+      align-items: center;
+    }
+    .filter-row.open { display: flex; }
+    .filter-row label { font-size: 0.82rem; font-weight: 600; color: var(--gray); white-space: nowrap; }
+    .filter-row input { flex: 1; max-width: 480px; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.88rem; font-family: monospace; }
+    .filter-row input:focus { outline: 2px solid var(--blue); border-color: transparent; }
+
+    .main { padding: 20px 24px; max-width: 960px; }
+
+    .spinner { display: none; text-align: center; padding: 40px; color: var(--gray); font-size: 0.95rem; }
+    .spinner.active { display: block; }
+
+    .error-banner { display: none; background: var(--red-light); border: 1px solid #fca5a5; border-radius: var(--radius); padding: 12px 16px; color: var(--red); margin-bottom: 16px; font-size: 0.9rem; }
+    .error-banner.active { display: block; }
+
+    .results-meta {
+      font-size: 0.85rem;
+      color: var(--gray);
+      margin-bottom: 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .results-meta strong { color: var(--text); }
+    .source-tag {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .source-tag-service { background: var(--blue-light); color: var(--blue); }
+    .source-tag-cessda  { background: var(--green-light); color: var(--green); }
+
+    .record-list { display: flex; flex-direction: column; gap: 10px; }
+
+    .record-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      display: flex;
+      gap: 16px;
+      align-items: flex-start;
+    }
+    .record-body { flex: 1; min-width: 0; }
+    .record-title { font-size: 0.98rem; font-weight: 600; margin-bottom: 6px; }
+    .record-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+    .badge-type         { background: var(--blue-light); color: var(--blue); }
+    .badge-service      { background: #eef2ff; color: #4338ca; }
+    .badge-organisation { background: #fffbeb; color: #b45309; }
+    .badge-venue        { background: #f0fdfa; color: #0f766e; }
+    .badge-access-open { background: var(--green-light); color: var(--green); }
+    .badge-access-closed { background: #fef3c7; color: #92400e; }
+
+    .record-date { font-size: 0.82rem; color: var(--gray); }
+    .record-creators { font-size: 0.84rem; color: var(--gray); margin-bottom: 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .record-pids { font-size: 0.82rem; color: var(--gray); }
+    .record-pids a { color: var(--blue); text-decoration: none; }
+    .record-pids a:hover { text-decoration: underline; }
+
+    .chip-list { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+    .chip { background: var(--gray-light); border-radius: 4px; padding: 2px 7px; font-size: 0.78rem; color: var(--text); }
+    .chip-topic { background: var(--blue-light); color: var(--blue); }
+
+    .enrich-btn {
+      display: inline-flex;
+      align-items: center;
+      padding: 6px 14px;
+      background: var(--blue-light);
+      color: var(--blue);
+      border: 1px solid #c5d9f4;
+      border-radius: var(--radius);
+      font-size: 0.82rem;
+      font-weight: 600;
+      text-decoration: none;
+      white-space: nowrap;
+      cursor: pointer;
+      flex-shrink: 0;
+      align-self: flex-start;
+      margin-top: 2px;
+    }
+    .enrich-btn:hover { background: #d0e4f7; }
+
+    .pagination {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      margin-top: 20px;
+      justify-content: center;
+    }
+    .page-btn {
+      padding: 6px 14px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: #fff;
+      font-size: 0.88rem;
+      cursor: pointer;
+      color: var(--text);
+    }
+    .page-btn:hover:not(:disabled) { border-color: var(--blue); color: var(--blue); }
+    .page-btn:disabled { opacity: 0.4; cursor: default; }
+    .page-info { font-size: 0.88rem; color: var(--gray); }
+
+    #results { display: none; }
+    #results.active { display: block; }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>MESS</h1>
+  <span>Metadata Enrichment Semantic Service</span>
+  <nav>
+    <a href="browse.html">Browse</a>
+    <a href="index.html">Enrich</a>
+    <a href="query.html" class="active">Query</a>
+    <a href="sparql.html">SPARQL</a>
+    <a href="graph.html">Graph</a>
+  </nav>
+</header>
+
+<div class="toolbar">
+  <span class="toolbar-label">Source</span>
+  <button class="source-btn active" id="btn-service" onclick="setSource('service')">Service</button>
+  <button class="source-btn" id="btn-cessda" onclick="setSource('cessda')">CESSDA</button>
+  <button class="source-btn" id="btn-organisation" onclick="setSource('organisation')">Organisation</button>
+  <button class="source-btn" id="btn-venue" onclick="setSource('venue')">Venue</button>
+  <div class="toolbar-sep"></div>
+  <input id="keyword-input" type="text" placeholder="Search by name / title" autocomplete="off" />
+  <button id="search-btn" onclick="doSearch(1)">Search</button>
+  <div class="toolbar-sep"></div>
+  <span class="filter-toggle" onclick="toggleFilter()">Advanced filter</span>
+  <div class="filter-row" id="filter-row">
+    <label for="filter-input">filter=</label>
+    <input id="filter-input" type="text" placeholder="e.g. cf.search.name:translation,source:elg" />
+  </div>
+</div>
+
+<div class="main">
+  <div class="spinner" id="spinner">Searching&hellip;</div>
+  <div class="error-banner" id="error-banner"></div>
+  <div id="results"></div>
+</div>
+
+<script>
+  const keywordInput = document.getElementById('keyword-input');
+  const filterInput  = document.getElementById('filter-input');
+  const searchBtn    = document.getElementById('search-btn');
+  const spinner      = document.getElementById('spinner');
+  const errorBanner  = document.getElementById('error-banner');
+  const resultsDiv   = document.getElementById('results');
+
+  let currentPage = 1;
+  let currentTotal = null;
+  let currentSource = 'service';
+  const PAGE_SIZE = 20;
+
+  const SOURCE_LABELS = { service: 'Service', cessda: 'CESSDA', organisation: 'Organisation', venue: 'Venue' };
+  const SOURCE_PLACEHOLDERS = {
+    service:      'Search by name, e.g. translation',
+    cessda:       'Search by title, e.g. labour market',
+    organisation: 'Search by name, e.g. DARIAH',
+    venue:        'Search by name, e.g. Marketplace',
+  };
+
+  keywordInput.addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(1); });
+  filterInput.addEventListener('keydown',  e => { if (e.key === 'Enter') doSearch(1); });
+
+  function setSource(src) {
+    currentSource = src;
+    document.querySelectorAll('.source-btn').forEach(b => b.classList.remove('active'));
+    document.getElementById('btn-' + src).classList.add('active');
+    keywordInput.placeholder = SOURCE_PLACEHOLDERS[src] || 'Search…';
+    // Clear results and re-run if there's already a query
+    if (keywordInput.value.trim() || filterInput.value.trim()) doSearch(1);
+  }
+
+  function toggleFilter() {
+    document.getElementById('filter-row').classList.toggle('open');
+  }
+
+  async function doSearch(page) {
+    const keyword = keywordInput.value.trim();
+    const filter  = filterInput.value.trim();
+
+    // Require at least one of keyword or filter, or allow empty (browse all).
+    currentPage = page;
+
+    searchBtn.disabled = true;
+    spinner.classList.add('active');
+    errorBanner.classList.remove('active');
+    resultsDiv.classList.remove('active');
+    resultsDiv.innerHTML = '';
+
+    try {
+      const params = new URLSearchParams({ source: currentSource, page, page_size: PAGE_SIZE });
+      if (filter)        params.set('filter', filter);
+      else if (keyword)  params.set('keyword', keyword);
+
+      const resp = await fetch(`/api/query?${params}`);
+      const text = await resp.text();
+      if (!resp.ok) {
+        let msg = text;
+        try { msg = JSON.parse(text).detail || text; } catch {}
+        throw new Error(msg);
+      }
+      const data = JSON.parse(text);
+      currentTotal = data.total;
+      render(data);
+    } catch (e) {
+      errorBanner.textContent = e.message || 'Unknown error';
+      errorBanner.classList.add('active');
+    } finally {
+      searchBtn.disabled = false;
+      spinner.classList.remove('active');
+    }
+  }
+
+  function render(data) {
+    const { results, total, page, page_size, source } = data;
+
+    let html = '';
+
+    // Results meta
+    const srcLabel = SOURCE_LABELS[source] || source;
+    if (total != null) {
+      const from = (page - 1) * page_size + 1;
+      const to   = Math.min(page * page_size, total);
+      html += `<div class="results-meta"><span class="source-tag source-tag-${esc(source)}">${esc(srcLabel)}</span> Showing <strong>${from}–${to}</strong> of <strong>${total.toLocaleString()}</strong> records</div>`;
+    } else {
+      html += `<div class="results-meta"><span class="source-tag source-tag-${esc(source)}">${esc(srcLabel)}</span> <strong>${results.length}</strong> record${results.length !== 1 ? 's' : ''} returned</div>`;
+    }
+
+    if (!results.length) {
+      html += '<p style="color:var(--gray);padding:20px 0">No records matched your query.</p>';
+      resultsDiv.innerHTML = html;
+      resultsDiv.classList.add('active');
+      return;
+    }
+
+    html += '<div class="record-list">';
+    for (const r of results) {
+      html += renderRecord(r);
+    }
+    html += '</div>';
+
+    // Pagination
+    if (total != null && total > page_size) {
+      const totalPages = Math.ceil(total / page_size);
+      html += `<div class="pagination">`;
+      html += `<button class="page-btn" onclick="doSearch(${page - 1})" ${page <= 1 ? 'disabled' : ''}>&larr; Prev</button>`;
+      html += `<span class="page-info">Page ${page} of ${totalPages}</span>`;
+      html += `<button class="page-btn" onclick="doSearch(${page + 1})" ${page >= totalPages ? 'disabled' : ''}>Next &rarr;</button>`;
+      html += `</div>`;
+    }
+
+    resultsDiv.innerHTML = html;
+    resultsDiv.classList.add('active');
+  }
+
+  function renderRecord(r) {
+    const title  = r.title || r.id || '(no title)';
+    const enrichPid = primaryRor(r.identifiers) || primaryDoi(r.identifiers) || primaryHandle(r.identifiers) || '';
+    const enrichHref = enrichPid ? `index.html?pid=${encodeURIComponent(enrichPid)}` : null;
+
+    let html = '<div class="record-card">';
+    html += '<div class="record-body">';
+
+    // Title (linked to website if available)
+    if (r.website) {
+      html += `<div class="record-title"><a href="${esc(r.website)}" target="_blank" style="color:var(--blue);text-decoration:none">${esc(title)}</a></div>`;
+    } else {
+      html += `<div class="record-title">${esc(title)}</div>`;
+    }
+
+    // Type + access + date
+    html += '<div class="record-meta">';
+    if (r.type) html += `<span class="badge ${typeBadge(r.type)}">${esc(r.type)}</span>`;
+    if (r.access) {
+      const t = r.access.type || '';
+      const isOpen = /open/i.test(t);
+      if (t) html += `<span class="badge ${isOpen ? 'badge-access-open' : 'badge-access-closed'}">${esc(t)}</span>`;
+    }
+    if (r.publication_date) {
+      const yr = String(r.publication_date).match(/\d{4}/);
+      html += `<span class="record-date">${esc(yr ? yr[0] : r.publication_date)}</span>`;
+    }
+    html += '</div>';
+
+    // Description snippet (first 200 chars)
+    if (r.description) {
+      const snippet = r.description.length > 200 ? r.description.slice(0, 200) + '…' : r.description;
+      html += `<div style="font-size:0.84rem;color:var(--gray);margin-bottom:4px">${esc(snippet)}</div>`;
+    }
+
+    // Creators
+    const creators = r.contributors || [];
+    if (creators.length) {
+      const names = creators.slice(0, 4).map(c => c.name || c).join('; ');
+      html += `<div class="record-creators">${esc(names)}${creators.length > 4 ? ' …' : ''}</div>`;
+    }
+
+    // PIDs / local identifier
+    const dois = getDois(r.identifiers);
+    if (dois.length) {
+      html += '<div class="record-pids">';
+      dois.slice(0, 2).forEach(d => {
+        html += `<a href="https://doi.org/${esc(d)}" target="_blank">doi:${esc(d)}</a> `;
+      });
+      if (dois.length > 2) html += `+${dois.length - 2} more`;
+      html += '</div>';
+    } else if (r.source_local_id) {
+      html += `<div class="record-pids" style="font-size:0.8rem;color:var(--gray)">${esc(r.source_local_id)}</div>`;
+    }
+
+    // Keywords (first 5)
+    if ((r.keywords || []).length) {
+      html += '<div class="chip-list">';
+      r.keywords.slice(0, 5).forEach(k => { html += `<span class="chip">${esc(k)}</span>`; });
+      if (r.keywords.length > 5) html += `<span class="chip">+${r.keywords.length - 5}</span>`;
+      html += '</div>';
+    }
+
+    // Topics (first 4)
+    const topics = (r.topics || []).slice(0, 4).map(topicLabel).filter(Boolean);
+    if (topics.length) {
+      html += '<div class="chip-list">';
+      topics.forEach(t => { html += `<span class="chip chip-topic">${esc(t)}</span>`; });
+      if ((r.topics || []).length > 4) html += `<span class="chip">+${r.topics.length - 4}</span>`;
+      html += '</div>';
+    }
+
+    html += '</div>'; // end record-body
+
+    // Enrich button only for records with a DOI
+    if (enrichHref) {
+      html += `<a class="enrich-btn" href="${esc(enrichHref)}">Enrich &rarr;</a>`;
+    }
+
+    html += '</div>'; // end record-card
+    return html;
+  }
+
+  function topicLabel(t) {
+    if (t.label) return t.label;
+    if (t.id)    return t.id;
+    const term = t.term;
+    if (term) {
+      const labels = term.labels || {};
+      const label = labels.en || labels.eng || Object.values(labels)[0];
+      if (label) return label;
+      if (term.local_identifier) return term.local_identifier;
+    }
+    return null;
+  }
+
+  function getDois(identifiers) {
+    if (!Array.isArray(identifiers)) return [];
+    return identifiers.filter(i => (i.scheme || '').toLowerCase() === 'doi' && i.value).map(i => i.value);
+  }
+
+  function primaryDoi(identifiers) {
+    return getDois(identifiers)[0] || null;
+  }
+
+  function primaryHandle(identifiers) {
+    if (!Array.isArray(identifiers)) return null;
+    // Accept handle / hdl / urn:handle / urn:hdl scheme names.
+    const e = identifiers.find(i => /^(handle|hdl|urn:handle|urn:hdl)$/i.test(i.scheme || ''));
+    return e ? e.value : null;
+  }
+
+  function primaryRor(identifiers) {
+    if (!Array.isArray(identifiers)) return null;
+    const e = identifiers.find(i => (i.scheme || '').toLowerCase() === 'ror');
+    return e ? e.value : null;
+  }
+
+  function typeBadge(type) {
+    const map = { service: 'badge-service', organisation: 'badge-organisation', venue: 'badge-venue' };
+    return map[(type || '').toLowerCase()] || 'badge-type';
+  }
+
+  function esc(s) {
+    if (s == null) return '';
+    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+</script>
+</body>
+</html>

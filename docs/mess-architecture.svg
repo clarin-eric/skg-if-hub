@@ -1,0 +1,164 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="665"
+     font-family="Arial,Helvetica,sans-serif">
+<defs>
+  <marker id="ah"  markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#555"/></marker>
+  <marker id="ahg" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#16a34a"/></marker>
+  <marker id="ahp" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#9333ea"/></marker>
+  <marker id="aho" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#d97706"/></marker>
+</defs>
+
+<!-- background -->
+<rect width="1100" height="665" fill="#f9fafb"/>
+
+<!-- title -->
+<text x="550" y="28" text-anchor="middle" font-size="15" font-weight="bold" fill="#111827">CESSDA MESS — Metadata Enrichment Semantic Service: Architecture Overview</text>
+
+
+<!-- ── Web UI row ──────────────────────────────────────────────── -->
+<rect x="18" y="44" width="604" height="68" fill="#dbeafe" stroke="#93c5fd" stroke-width="1.5" rx="5"/>
+<text x="320" y="57" text-anchor="middle" font-size="10" font-weight="bold" fill="#1e40af">Web UI  (Static HTML served from FastAPI /static)</text>
+<text x="201" y="72" text-anchor="middle" font-size="8" font-style="italic" fill="#1e40af">local data only</text>
+<!-- external zone background -->
+<rect x="384" y="62" width="232" height="42" fill="#fef3c7" stroke="#fcd34d" stroke-width="0.8" rx="3"/>
+<text x="500" y="72" text-anchor="middle" font-size="8" font-style="italic" fill="#78350f">via external APIs</text>
+<!-- local group: Browse, SPARQL, Graph -->
+<rect x="28"  y="76" width="108" height="24" fill="#bfdbfe" stroke="#60a5fa" rx="3"/><text x="82"  y="92" text-anchor="middle" font-size="11" fill="#1e3a8a">Browse</text>
+<rect x="146" y="76" width="108" height="24" fill="#bfdbfe" stroke="#60a5fa" rx="3"/><text x="200" y="92" text-anchor="middle" font-size="11" fill="#1e3a8a">SPARQL</text>
+<rect x="264" y="76" width="108" height="24" fill="#bfdbfe" stroke="#60a5fa" rx="3"/><text x="318" y="92" text-anchor="middle" font-size="11" fill="#1e3a8a">Graph</text>
+<!-- external group: Enrich, Query -->
+<rect x="388" y="76" width="108" height="24" fill="#fef3c7" stroke="#fbbf24" rx="3"/><text x="442" y="92" text-anchor="middle" font-size="11" fill="#78350f">Enrich</text>
+<rect x="502" y="76" width="108" height="24" fill="#fef3c7" stroke="#fbbf24" rx="3"/><text x="556" y="92" text-anchor="middle" font-size="11" fill="#78350f">Query</text>
+
+<!-- arrow: Web UI → FastAPI -->
+<line x1="320" y1="112" x2="320" y2="118" stroke="#555" stroke-width="1.5" marker-end="url(#ah)"/>
+
+<!-- ── FastAPI box ─────────────────────────────────────────────── -->
+<rect x="18" y="120" width="604" height="275" fill="#ede9fe" stroke="#a78bfa" stroke-width="1.5" rx="6"/>
+<text x="320" y="140" text-anchor="middle" font-size="13" font-weight="bold" fill="#3b0764">FastAPI + Uvicorn   :8000</text>
+<text x="320" y="154" text-anchor="middle" font-size="10" fill="#6d28d9">(SKG-IF compatible API)</text>
+
+<!-- Routers -->
+<rect x="32"  y="163" width="178" height="217" fill="#ddd6fe" stroke="#8b5cf6" rx="4"/>
+<text x="121" y="178" text-anchor="middle" font-size="11" font-weight="bold" fill="#3b0764">Routers</text>
+<text x="121" y="197" text-anchor="middle" font-size="10" fill="#4c1d95">GET  /enrich</text>
+<text x="121" y="213" text-anchor="middle" font-size="10" fill="#4c1d95">GET  /status</text>
+<text x="121" y="229" text-anchor="middle" font-size="10" fill="#4c1d95">GET  /api/query</text>
+<text x="121" y="245" text-anchor="middle" font-size="10" fill="#4c1d95">POST /sparql</text>
+<text x="121" y="261" text-anchor="middle" font-size="10" fill="#4c1d95">GET  /admin/*</text>
+<text x="121" y="277" text-anchor="middle" font-size="10" fill="#4c1d95">GET  /objects/*</text>
+<text x="121" y="293" text-anchor="middle" font-size="10" fill="#4c1d95">GET  /health</text>
+
+<!-- Services -->
+<rect x="222" y="163" width="192" height="217" fill="#ddd6fe" stroke="#8b5cf6" rx="4"/>
+<text x="318" y="180" text-anchor="middle" font-size="11" font-weight="bold" fill="#3b0764">Services</text>
+<text x="318" y="197" text-anchor="middle" font-size="10" fill="#4c1d95">enrichment.py</text>
+<text x="318" y="211" text-anchor="middle" font-size="10" fill="#7c3aed">(6-step pipeline)</text>
+<text x="318" y="229" text-anchor="middle" font-size="10" fill="#4c1d95">source_endpoint.py</text>
+<text x="318" y="245" text-anchor="middle" font-size="10" fill="#4c1d95">scholexplorer.py</text>
+<text x="318" y="261" text-anchor="middle" font-size="10" fill="#4c1d95">openaire.py</text>
+<text x="318" y="277" text-anchor="middle" font-size="10" fill="#4c1d95">openalex.py</text>
+<text x="318" y="293" text-anchor="middle" font-size="10" fill="#4c1d95">skg_if_query.py</text>
+<text x="318" y="309" text-anchor="middle" font-size="10" fill="#4c1d95">cache.py</text>
+
+<!-- Schemas / Config -->
+<rect x="426" y="163" width="180" height="217" fill="#ddd6fe" stroke="#8b5cf6" rx="4"/>
+<text x="516" y="180" text-anchor="middle" font-size="11" font-weight="bold" fill="#3b0764">Schemas / Config</text>
+<text x="516" y="197" text-anchor="middle" font-size="10" fill="#4c1d95">skg_if.py</text>
+<text x="516" y="211" text-anchor="middle" font-size="10" fill="#7c3aed">build_json_ld()</text>
+<text x="516" y="229" text-anchor="middle" font-size="10" fill="#4c1d95">config.py</text>
+<text x="516" y="243" text-anchor="middle" font-size="10" fill="#7c3aed">pydantic-settings</text>
+<text x="516" y="261" text-anchor="middle" font-size="10" fill="#4c1d95">database.py</text>
+<text x="516" y="275" text-anchor="middle" font-size="10" fill="#7c3aed">async engine/session</text>
+<text x="516" y="293" text-anchor="middle" font-size="10" fill="#4c1d95">pid_validator.py</text>
+
+<!-- arrow: FastAPI → External APIs -->
+<line x1="622" y1="265" x2="688" y2="265" stroke="#d97706" stroke-width="1.5" marker-end="url(#aho)"/>
+<text x="655" y="259" text-anchor="middle" font-size="9" fill="#d97706">HTTP</text>
+
+<!-- arrows: FastAPI ↔ PostgreSQL -->
+<line x1="152" y1="395" x2="152" y2="418" stroke="#16a34a" stroke-width="1.5" marker-end="url(#ahg)"/>
+<line x1="164" y1="418" x2="164" y2="395" stroke="#16a34a" stroke-width="1.5" marker-end="url(#ahg)"/>
+
+<!-- arrow: FastAPI → QLever (dashed, SPARQL proxy) -->
+<line x1="462" y1="395" x2="462" y2="418" stroke="#9333ea" stroke-width="1.5" stroke-dasharray="5,3" marker-end="url(#ahp)"/>
+<text x="494" y="412" font-size="9" fill="#9333ea">SPARQL proxy</text>
+
+<!-- ── PostgreSQL ─────────────────────────────────────────────── -->
+<rect x="18" y="420" width="288" height="188" fill="#dcfce7" stroke="#86efac" stroke-width="1.5" rx="6"/>
+<text x="162" y="440" text-anchor="middle" font-size="12" font-weight="bold" fill="#14532d">PostgreSQL   :5432</text>
+<rect x="30"  y="450" width="122" height="146" fill="#bbf7d0" stroke="#4ade80" rx="3"/>
+<text x="91"  y="466" text-anchor="middle" font-size="10" font-weight="bold" fill="#14532d">digital_object</text>
+<text x="91"  y="481" text-anchor="middle" font-size="9" fill="#166534">pids  JSONB+GIN</text>
+<text x="91"  y="495" text-anchor="middle" font-size="9" fill="#166534">object_type</text>
+<text x="91"  y="509" text-anchor="middle" font-size="9" fill="#166534">title / titles</text>
+<text x="91"  y="523" text-anchor="middle" font-size="9" fill="#166534">creators / topics</text>
+<text x="91"  y="537" text-anchor="middle" font-size="9" fill="#166534">citation_count / fwci</text>
+<text x="91"  y="551" text-anchor="middle" font-size="9" fill="#166534">raw_responses</text>
+<text x="91"  y="565" text-anchor="middle" font-size="9" fill="#166534">last_checked</text>
+<rect x="162" y="450" width="130" height="146" fill="#bbf7d0" stroke="#4ade80" rx="3"/>
+<text x="227" y="466" text-anchor="middle" font-size="10" font-weight="bold" fill="#14532d">relationship</text>
+<text x="227" y="481" text-anchor="middle" font-size="9" fill="#166534">source_id  FK →</text>
+<text x="227" y="495" text-anchor="middle" font-size="9" fill="#166534">target_id   FK →</text>
+<text x="227" y="509" text-anchor="middle" font-size="9" fill="#166534">relation_type</text>
+<text x="227" y="523" text-anchor="middle" font-size="9" fill="#166534">provenance</text>
+<text x="227" y="541" text-anchor="middle" font-size="9" fill="#166534">UNIQUE</text>
+<text x="227" y="555" text-anchor="middle" font-size="9" fill="#166534">(src, tgt,</text>
+<text x="227" y="569" text-anchor="middle" font-size="9" fill="#166534"> rel_type)</text>
+
+<!-- ── QLever (optional) ──────────────────────────────────────── -->
+<rect x="326" y="420" width="288" height="188" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1.5" stroke-dasharray="7,3" rx="6"/>
+<text x="470" y="440" text-anchor="middle" font-size="12" font-weight="bold" fill="#581c87">QLever SPARQL   :7001</text>
+<text x="470" y="456" text-anchor="middle" font-size="10" fill="#7e22ce" font-style="italic">(optional)</text>
+<rect x="338" y="464" width="264" height="132" fill="#ede9fe" stroke="#c084fc" rx="3"/>
+<text x="470" y="481" text-anchor="middle" font-size="10" fill="#581c87">RDF triple index  (N-Triples)</text>
+<line x1="338" y1="491" x2="602" y2="491" stroke="#c084fc" stroke-width="0.8"/>
+<text x="470" y="506" text-anchor="middle" font-size="9" fill="#6b21a8">Built by:  rebuild_qlever.sh</text>
+<text x="470" y="521" text-anchor="middle" font-size="9" fill="#6b21a8">1. export_triples.py  (runs in container)</text>
+<text x="470" y="536" text-anchor="middle" font-size="9" fill="#6b21a8">2. PostgreSQL → N-Triples  →  /export vol</text>
+<text x="470" y="551" text-anchor="middle" font-size="9" fill="#6b21a8">3. QLever IndexBuilderMain</text>
+<text x="470" y="566" text-anchor="middle" font-size="9" fill="#6b21a8">4. QLever container restart</text>
+
+<!-- ── External APIs (outer) ───────────────────────────────────── -->
+<rect x="700" y="44" width="382" height="600" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" rx="6"/>
+<text x="891" y="64" text-anchor="middle" font-size="13" font-weight="bold" fill="#1e293b">External APIs</text>
+<text x="891" y="79" text-anchor="middle" font-size="10" fill="#475569">one shared httpx.AsyncClient per service</text>
+
+<!-- ── Group 1: SKG-IF compatible ──────────────────────────────── -->
+<rect x="708" y="88" width="366" height="192" fill="#e0f2fe" stroke="#7dd3fc" stroke-width="1" rx="5"/>
+<text x="891" y="102" text-anchor="middle" font-size="10" font-weight="bold" fill="#0c4a6e">SKG-IF compatible APIs</text>
+
+<rect x="716" y="108" width="350" height="76" fill="#bae6fd" stroke="#38bdf8" rx="4"/>
+<text x="891" y="124" text-anchor="middle" font-size="11" font-weight="bold" fill="#0c4a6e">CESSDA Staging API</text>
+<text x="891" y="139" text-anchor="middle" font-size="10" fill="#075985">Native SKG-IF source  (research datasets)</text>
+<text x="891" y="153" text-anchor="middle" font-size="9" fill="#0c4a6e">skg-if-staging.cessda.eu/api/products</text>
+<text x="891" y="166" text-anchor="middle" font-size="9" fill="#7c3aed">SourceEndpointClient</text>
+
+<rect x="716" y="192" width="350" height="76" fill="#bae6fd" stroke="#38bdf8" rx="4"/>
+<text x="891" y="208" text-anchor="middle" font-size="11" font-weight="bold" fill="#0c4a6e">CLARIN demo API</text>
+<text x="891" y="223" text-anchor="middle" font-size="10" fill="#075985">SKG-IF ext-srv  ·  /services  /organisations  /venues</text>
+<text x="891" y="237" text-anchor="middle" font-size="9" fill="#0c4a6e">localhost:8002 /services  /organisations  /venues</text>
+<text x="891" y="250" text-anchor="middle" font-size="9" fill="#7c3aed">SKGIFQueryClient  (×3 instances)</text>
+
+<!-- ── Group 2: Third-party domain APIs ─────────────────────────── -->
+<rect x="708" y="294" width="366" height="330" fill="#fffbeb" stroke="#fcd34d" stroke-width="1" rx="5"/>
+<text x="891" y="308" text-anchor="middle" font-size="10" font-weight="bold" fill="#78350f">Third-party domain APIs  (proprietary formats)</text>
+
+<rect x="716" y="316" width="350" height="82" fill="#fef3c7" stroke="#fbbf24" rx="4"/>
+<text x="891" y="333" text-anchor="middle" font-size="11" font-weight="bold" fill="#92400e">Scholexplorer v3</text>
+<text x="891" y="348" text-anchor="middle" font-size="10" fill="#78350f">Scholix link discovery  (DOI → related objects)</text>
+<text x="891" y="363" text-anchor="middle" font-size="9" fill="#92400e">api-beta.scholexplorer.openaire.eu/v3/Links</text>
+<text x="891" y="377" text-anchor="middle" font-size="9" fill="#7c3aed">ScholexplorerClient</text>
+
+<rect x="716" y="406" width="350" height="82" fill="#fef3c7" stroke="#fbbf24" rx="4"/>
+<text x="891" y="423" text-anchor="middle" font-size="11" font-weight="bold" fill="#92400e">OpenAIRE Graph API</text>
+<text x="891" y="438" text-anchor="middle" font-size="10" fill="#78350f">Dedup IDs  ·  funder/project  ·  access rights</text>
+<text x="891" y="453" text-anchor="middle" font-size="9" fill="#92400e">api.openaire.eu/graph/v2</text>
+<text x="891" y="467" text-anchor="middle" font-size="9" fill="#7c3aed">OpenAIREClient</text>
+
+<rect x="716" y="496" width="350" height="82" fill="#fef3c7" stroke="#fbbf24" rx="4"/>
+<text x="891" y="513" text-anchor="middle" font-size="11" font-weight="bold" fill="#92400e">OpenAlex API</text>
+<text x="891" y="528" text-anchor="middle" font-size="10" fill="#78350f">Citation counts  ·  FWCI  ·  topics (concepts)</text>
+<text x="891" y="543" text-anchor="middle" font-size="9" fill="#92400e">api.openalex.org/works</text>
+<text x="891" y="557" text-anchor="middle" font-size="9" fill="#7c3aed">OpenAlexClient</text>
+
+</svg>

@@ -1,0 +1,252 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="670"
+     font-family="Arial,Helvetica,sans-serif">
+<defs>
+  <marker id="fk" markerWidth="8" markerHeight="6" refX="0" refY="3" orient="auto"><path d="M8,0 L0,3 L8,6 Z" fill="#dc2626"/></marker>
+</defs>
+
+<rect width="980" height="670" fill="#f9fafb"/>
+<text x="490" y="28" text-anchor="middle" font-size="15" font-weight="bold" fill="#111827">CESSDA MESS — Data Model</text>
+
+<!-- ── digital_object ──────────────────────────────────────────── -->
+<rect x="20" y="44" width="400" height="606" fill="#f0fdf4" stroke="#86efac" stroke-width="2" rx="6"/>
+
+<!-- header -->
+<rect x="20" y="44" width="400" height="32" fill="#16a34a" rx="6"/>
+<rect x="20" y="62" width="400" height="14" fill="#16a34a"/>
+<text x="220" y="65" text-anchor="middle" font-size="13" font-weight="bold" fill="white">digital_object</text>
+
+<!-- PK row -->
+<rect x="20" y="76" width="400" height="24" fill="#dcfce7"/>
+<text x="36"  y="92" font-size="10" fill="#166534" font-weight="bold">PK</text>
+<text x="70"  y="92" font-size="10" fill="#14532d">id</text>
+<text x="220" y="92" font-size="10" fill="#166534">Integer</text>
+<text x="330" y="92" font-size="10" fill="#991b1b" font-weight="bold">NOT NULL</text>
+
+<line x1="20" y1="100" x2="420" y2="100" stroke="#86efac" stroke-width="1"/>
+
+<!-- column rows -->
+<rect x="20" y="100" width="400" height="18" fill="#f0fdf4"/>
+<text x="36"  y="113" font-size="9" fill="#15803d">GIN</text>
+<text x="70"  y="113" font-size="10" fill="#14532d">pids</text>
+<text x="220" y="113" font-size="10" fill="#166534">JSONB  []</text>
+<text x="330" y="113" font-size="9" fill="#991b1b">NOT NULL</text>
+
+<rect x="20" y="118" width="400" height="18" fill="#dcfce7"/>
+<text x="70"  y="131" font-size="10" fill="#14532d">object_type</text>
+<text x="220" y="131" font-size="10" fill="#166534">Text</text>
+<text x="330" y="131" font-size="9" fill="#991b1b">NOT NULL</text>
+<text x="415" y="131" font-size="8" fill="#6b7280" text-anchor="end">→ ObjectType</text>
+
+<rect x="20" y="136" width="400" height="18" fill="#f0fdf4"/>
+<text x="70"  y="149" font-size="10" fill="#14532d">title</text>
+<text x="220" y="149" font-size="10" fill="#166534">Text</text>
+<text x="330" y="149" font-size="9" fill="#6b7280">nullable</text>
+
+<rect x="20" y="154" width="400" height="18" fill="#dcfce7"/>
+<text x="70"  y="167" font-size="10" fill="#14532d">titles</text>
+<text x="220" y="167" font-size="10" fill="#166534">JSONB  {}</text>
+<text x="330" y="167" font-size="9" fill="#6b7280">nullable</text>
+<text x="415" y="167" font-size="8" fill="#6b7280" text-anchor="end">multilingual</text>
+
+<rect x="20" y="172" width="400" height="18" fill="#f0fdf4"/>
+<text x="70"  y="185" font-size="10" fill="#14532d">creators</text>
+<text x="220" y="185" font-size="10" fill="#166534">JSONB  []</text>
+<text x="330" y="185" font-size="9" fill="#6b7280">nullable</text>
+
+<rect x="20" y="190" width="400" height="18" fill="#dcfce7"/>
+<text x="70"  y="203" font-size="10" fill="#14532d">keywords</text>
+<text x="220" y="203" font-size="10" fill="#166534">JSONB  []</text>
+<text x="330" y="203" font-size="9" fill="#6b7280">nullable</text>
+
+<rect x="20" y="208" width="400" height="18" fill="#f0fdf4"/>
+<text x="70"  y="221" font-size="10" fill="#14532d">topics</text>
+<text x="220" y="221" font-size="10" fill="#166534">JSONB  []</text>
+<text x="330" y="221" font-size="9" fill="#6b7280">nullable</text>
+
+<rect x="20" y="226" width="400" height="18" fill="#dcfce7"/>
+<text x="70"  y="239" font-size="10" fill="#14532d">access</text>
+<text x="220" y="239" font-size="10" fill="#166534">JSONB  {}</text>
+<text x="330" y="239" font-size="9" fill="#6b7280">nullable</text>
+
+<rect x="20" y="244" width="400" height="18" fill="#f0fdf4"/>
+<text x="70"  y="257" font-size="10" fill="#14532d">methods</text>
+<text x="220" y="257" font-size="10" fill="#166534">JSONB  []</text>
+<text x="330" y="257" font-size="9" fill="#6b7280">nullable</text>
+
+<rect x="20" y="262" width="400" height="18" fill="#dcfce7"/>
+<text x="70"  y="275" font-size="10" fill="#14532d">projects</text>
+<text x="220" y="275" font-size="10" fill="#166566">JSONB  []</text>
+<text x="330" y="275" font-size="9" fill="#6b7280">nullable</text>
+
+<rect x="20" y="280" width="400" height="18" fill="#f0fdf4"/>
+<text x="70"  y="293" font-size="10" fill="#14532d">source_local_id</text>
+<text x="220" y="293" font-size="10" fill="#166534">Text</text>
+<text x="330" y="293" font-size="9" fill="#6b7280">nullable</text>
+
+<rect x="20" y="298" width="400" height="18" fill="#dcfce7"/>
+<text x="36"  y="311" font-size="9" fill="#15803d">GIN</text>
+<text x="70"  y="311" font-size="10" fill="#14532d">external_ids</text>
+<text x="220" y="311" font-size="10" fill="#166534">JSONB  []</text>
+<text x="330" y="311" font-size="9" fill="#991b1b">NOT NULL</text>
+
+<rect x="20" y="316" width="400" height="18" fill="#f0fdf4"/>
+<text x="70"  y="329" font-size="10" fill="#14532d">publication_date</text>
+<text x="220" y="329" font-size="10" fill="#166534">Text</text>
+<text x="330" y="329" font-size="9" fill="#6b7280">nullable</text>
+
+<rect x="20" y="334" width="400" height="18" fill="#dcfce7"/>
+<text x="70"  y="347" font-size="10" fill="#14532d">citation_count</text>
+<text x="220" y="347" font-size="10" fill="#166534">Integer</text>
+<text x="330" y="347" font-size="9" fill="#6b7280">nullable</text>
+
+<rect x="20" y="352" width="400" height="18" fill="#f0fdf4"/>
+<text x="70"  y="365" font-size="10" fill="#14532d">fwci</text>
+<text x="220" y="365" font-size="10" fill="#166534">Float</text>
+<text x="330" y="365" font-size="9" fill="#6b7280">nullable</text>
+
+<rect x="20" y="370" width="400" height="18" fill="#dcfce7"/>
+<text x="70"  y="383" font-size="10" fill="#14532d">origin</text>
+<text x="220" y="383" font-size="10" fill="#166534">Text</text>
+<text x="330" y="383" font-size="9" fill="#991b1b">NOT NULL</text>
+<text x="415" y="383" font-size="8" fill="#6b7280" text-anchor="end">→ OriginValue</text>
+
+<rect x="20" y="388" width="400" height="18" fill="#f0fdf4"/>
+<text x="70"  y="401" font-size="10" fill="#14532d">raw_responses</text>
+<text x="220" y="401" font-size="10" fill="#166534">JSONB  {}</text>
+<text x="330" y="401" font-size="9" fill="#991b1b">NOT NULL</text>
+
+<rect x="20" y="406" width="400" height="18" fill="#dcfce7"/>
+<text x="70"  y="419" font-size="10" fill="#14532d">created_at</text>
+<text x="220" y="419" font-size="10" fill="#166534">TimestampTZ</text>
+<text x="330" y="419" font-size="9" fill="#991b1b">NOT NULL</text>
+
+<rect x="20" y="424" width="400" height="18" fill="#f0fdf4"/>
+<text x="70"  y="437" font-size="10" fill="#14532d">last_checked</text>
+<text x="220" y="437" font-size="10" fill="#166534">TimestampTZ</text>
+<text x="330" y="437" font-size="9" fill="#991b1b">NOT NULL</text>
+
+<!-- notes box -->
+<rect x="30" y="454" width="380" height="186" fill="#bbf7d0" stroke="#4ade80" rx="4"/>
+<text x="220" y="470" text-anchor="middle" font-size="10" font-weight="bold" fill="#14532d">Notes</text>
+<text x="40" y="486" font-size="9" fill="#166534">pids example:</text>
+<text x="40" y="500" font-size="9" fill="#166534">  [{"type":"doi","value":"10.17898/..."}, {"type":"handle","value":"11234/1"}]</text>
+<text x="40" y="516" font-size="9" fill="#166534">raw_responses keys:</text>
+<text x="40" y="530" font-size="9" fill="#166534">  source_endpoint | openaire | scholexplorer | openalex | query_endpoint</text>
+<text x="40" y="546" font-size="9" fill="#166534">object_type values:</text>
+<text x="40" y="560" font-size="9" fill="#166534">  dataset | publication | software | service | organisation | venue | other</text>
+<text x="40" y="576" font-size="9" fill="#166534">origin values:</text>
+<text x="40" y="590" font-size="9" fill="#166534">  source_endpoint | scholexplorer | openaire | openalex | query_endpoint</text>
+<line x1="38" y1="598" x2="402" y2="598" stroke="#4ade80" stroke-width="0.6"/>
+<text x="40" y="612" font-size="9" font-style="italic" fill="#14532d">Single table: object_type is the discriminator for all entity types.</text>
+<text x="40" y="628" font-size="9" font-style="italic" fill="#14532d">creators / projects store contributor &amp; funder data inline as JSONB —</text>
+<text x="40" y="642" font-size="9" font-style="italic" fill="#14532d">no ResearchProduct → Organisation edges in the relationship table.</text>
+
+<!-- ── relationship ───────────────────────────────────────────── -->
+<rect x="540" y="44" width="420" height="208" fill="#fff7ed" stroke="#fdba74" stroke-width="2" rx="6"/>
+
+<!-- header -->
+<rect x="540" y="44" width="420" height="32" fill="#ea580c" rx="6"/>
+<rect x="540" y="62" width="420" height="14" fill="#ea580c"/>
+<text x="750" y="65" text-anchor="middle" font-size="13" font-weight="bold" fill="white">relationship</text>
+
+<!-- PK row -->
+<rect x="540" y="76" width="420" height="24" fill="#ffedd5"/>
+<text x="556" y="92" font-size="10" fill="#9a3412" font-weight="bold">PK</text>
+<text x="590" y="92" font-size="10" fill="#7c2d12">id</text>
+<text x="720" y="92" font-size="10" fill="#9a3412">Integer</text>
+<text x="830" y="92" font-size="10" fill="#991b1b" font-weight="bold">NOT NULL</text>
+
+<line x1="540" y1="100" x2="960" y2="100" stroke="#fdba74" stroke-width="1"/>
+
+<rect x="540" y="100" width="420" height="18" fill="#fff7ed"/>
+<text x="556" y="113" font-size="10" fill="#9a3412" font-weight="bold">FK</text>
+<text x="590" y="113" font-size="10" fill="#7c2d12">source_id</text>
+<text x="720" y="113" font-size="10" fill="#9a3412">Integer</text>
+<text x="830" y="113" font-size="10" fill="#991b1b">NOT NULL</text>
+
+<rect x="540" y="118" width="420" height="18" fill="#ffedd5"/>
+<text x="556" y="131" font-size="10" fill="#9a3412" font-weight="bold">FK</text>
+<text x="590" y="131" font-size="10" fill="#7c2d12">target_id</text>
+<text x="720" y="131" font-size="10" fill="#9a3412">Integer</text>
+<text x="830" y="131" font-size="10" fill="#991b1b">NOT NULL</text>
+
+<rect x="540" y="136" width="420" height="18" fill="#fff7ed"/>
+<text x="590" y="149" font-size="10" fill="#7c2d12">relation_type</text>
+<text x="720" y="149" font-size="10" fill="#9a3412">Text</text>
+<text x="830" y="149" font-size="10" fill="#991b1b">NOT NULL</text>
+<text x="955" y="149" font-size="8" fill="#6b7280" text-anchor="end">→ RelationType</text>
+
+<rect x="540" y="154" width="420" height="18" fill="#ffedd5"/>
+<text x="590" y="167" font-size="10" fill="#7c2d12">provenance</text>
+<text x="720" y="167" font-size="10" fill="#9a3412">Text</text>
+<text x="830" y="167" font-size="10" fill="#991b1b">NOT NULL</text>
+
+<rect x="540" y="172" width="420" height="18" fill="#fff7ed"/>
+<text x="590" y="185" font-size="10" fill="#7c2d12">created_at</text>
+<text x="720" y="185" font-size="10" fill="#9a3412">TimestampTZ</text>
+<text x="830" y="185" font-size="10" fill="#991b1b">NOT NULL</text>
+
+<line x1="540" y1="196" x2="960" y2="196" stroke="#fdba74" stroke-width="1.5" stroke-dasharray="4,2"/>
+<text x="750" y="212" text-anchor="middle" font-size="10" font-weight="bold" fill="#9a3412">UNIQUE  (source_id, target_id, relation_type)</text>
+<text x="750" y="228" text-anchor="middle" font-size="9" fill="#c2410c">CASCADE DELETE on both FK columns</text>
+<text x="750" y="244" text-anchor="middle" font-size="9" fill="#c2410c">Multiple relation types per (source, target) pair allowed</text>
+
+<!-- ── FK arrows ─────────────────────────────────────────────── -->
+<path d="M 540,109 H 490 V 88 H 420" fill="none" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="5,3" marker-end="url(#fk)"/>
+<text x="502" y="104" font-size="8" fill="#dc2626" text-anchor="middle">source_id</text>
+
+<path d="M 540,127 H 475 V 96 H 420" fill="none" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="5,3" marker-end="url(#fk)"/>
+<text x="488" y="143" font-size="8" fill="#dc2626" text-anchor="middle">target_id</text>
+
+<!-- ── Legend ─────────────────────────────────────────────────── -->
+<rect x="540" y="268" width="420" height="68" fill="#f1f5f9" stroke="#cbd5e1" rx="4"/>
+<text x="750" y="283" text-anchor="middle" font-size="10" font-weight="bold" fill="#334155">Legend</text>
+<rect x="555" y="290" width="12" height="12" fill="#16a34a" rx="2"/>
+<text x="572" y="301" font-size="9" fill="#334155">digital_object  (single entity table for all research objects)</text>
+<rect x="555" y="307" width="12" height="12" fill="#ea580c" rx="2"/>
+<text x="572" y="318" font-size="9" fill="#334155">relationship  (directed edge, self-join on digital_object)</text>
+<line x1="555" y1="330" x2="567" y2="330" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="4,2"/>
+<text x="572" y="334" font-size="9" fill="#334155">FK reference  (CASCADE DELETE)</text>
+
+<!-- ── RelationType enum ──────────────────────────────────────── -->
+<rect x="540" y="340" width="420" height="310" fill="#fefce8" stroke="#fde047" stroke-width="1.5" rx="6"/>
+<rect x="540" y="340" width="420" height="28" fill="#ca8a04" rx="6"/>
+<rect x="540" y="354" width="420" height="14" fill="#ca8a04"/>
+<text x="750" y="360" text-anchor="middle" font-size="11" font-weight="bold" fill="white">RelationType  (valid values)</text>
+<line x1="750" y1="372" x2="750" y2="648" stroke="#fde047" stroke-width="0.8"/>
+
+<!-- left sub-header: bibliographic -->
+<text x="645" y="381" text-anchor="middle" font-size="8" font-weight="bold" font-style="italic" fill="#92400e">ResearchProduct ↔ ResearchProduct  (Scholix/DataCite)</text>
+<line x1="548" y1="385" x2="742" y2="385" stroke="#ca8a04" stroke-width="0.6"/>
+<text x="560" y="397" font-size="9" fill="#713f12">Cites</text>
+<text x="560" y="412" font-size="9" fill="#713f12">IsSupplementTo</text>
+<text x="560" y="427" font-size="9" fill="#713f12">IsRelatedTo</text>
+<text x="560" y="442" font-size="9" fill="#713f12">References</text>
+<text x="560" y="457" font-size="9" fill="#713f12">IsNewVersionOf</text>
+<text x="560" y="472" font-size="9" fill="#713f12">IsPartOf</text>
+<text x="560" y="487" font-size="9" fill="#713f12">HasPart</text>
+<text x="560" y="502" font-size="9" fill="#713f12">IsDerivedFrom</text>
+<text x="560" y="517" font-size="9" fill="#713f12">IsSourceOf</text>
+<text x="560" y="534" font-size="9" fill="#9ca3af">IsDocumentedBy</text>
+<text x="560" y="549" font-size="9" fill="#9ca3af">IsCompiledBy  …  (+ 4 more)</text>
+
+<!-- right sub-header: service entity links -->
+<text x="855" y="381" text-anchor="middle" font-size="8" font-weight="bold" font-style="italic" fill="#92400e">Service → Org / Venue / RI  (ext-srv / SKG-IF)</text>
+<line x1="758" y1="385" x2="952" y2="385" stroke="#ca8a04" stroke-width="0.6"/>
+<text x="760" y="397" font-size="9" fill="#713f12">HasOrganisation</text>
+<text x="768" y="409" font-size="8" fill="#9ca3af">→ Organisation</text>
+<text x="760" y="423" font-size="9" fill="#713f12">HasHostingOrganisation</text>
+<text x="768" y="435" font-size="8" fill="#9ca3af">→ Organisation</text>
+<text x="760" y="449" font-size="9" fill="#713f12">HasResearchInfrastructure</text>
+<text x="768" y="461" font-size="8" fill="#9ca3af">→ Service (RI subtype)</text>
+<text x="760" y="475" font-size="9" fill="#713f12">HasVenue</text>
+<text x="768" y="487" font-size="8" fill="#9ca3af">→ Venue</text>
+<line x1="758" y1="498" x2="952" y2="498" stroke="#fde047" stroke-width="0.6"/>
+<text x="855" y="512" text-anchor="middle" font-size="8" font-style="italic" fill="#92400e">These four types only appear when</text>
+<text x="855" y="525" text-anchor="middle" font-size="8" font-style="italic" fill="#92400e">source object_type = 'service'.</text>
+<text x="855" y="540" text-anchor="middle" font-size="8" font-style="italic" fill="#92400e">ResearchProduct → Organisation links</text>
+<text x="855" y="553" text-anchor="middle" font-size="8" font-style="italic" fill="#92400e">are not modelled as edges — creator /</text>
+<text x="855" y="566" text-anchor="middle" font-size="8" font-style="italic" fill="#92400e">funder data is stored inline in creators</text>
+<text x="855" y="579" text-anchor="middle" font-size="8" font-style="italic" fill="#92400e">and projects JSONB columns.</text>
+
+</svg>
