@@ -268,5 +268,9 @@ def _relation_type_to_predicate(relation_type: str) -> str:
         "HasHostingOrganisation":    "hasHostingOrganisation",
         "HasResearchInfrastructure": "isPartOfResearchInfrastructure",
         "HasVenue":                  "hasVenue",
+        # Agent resolution edges
+        "HasContributor":            "hasContributor",
+        "HasFunder":                 "hasFunder",
+        "HasAffiliation":            "hasAffiliation",
     }
     return mapping.get(relation_type, "isRelatedTo")

@@ -1,15 +1,27 @@
 """ORM model for the `relationship` table.
 
 Each row represents a directed edge in the knowledge graph:
-  source (dataset) → [relation_type] → target (publication / software / dataset)
+  source → [relation_type] → target
 
-Edges are discovered by Scholexplorer and stored with `provenance = "scholexplorer"`.
+Three relation vocabularies are mixed in this table:
+
+  Scholix 3.0 / DataCite — ResearchProduct ↔ ResearchProduct edges
+    discovered via Scholexplorer; provenance = "scholexplorer"
+
+  SKG-IF ext-srv — Service → Organisation / Venue / RI edges
+    discovered via the Services/Organisations/Venues query endpoint;
+    provenance = "query_endpoint"
+
+  Agent resolution — ResearchProduct → Person / Organisation edges
+    resolved from creator/funder JSONB fields when a stable identifier
+    (ORCID, ROR) is present; provenance = "agent_resolution"
+
 The `UNIQUE(source_id, target_id, relation_type)` constraint means the same pair of
-objects can be linked by multiple relation types (e.g. both "Cites" and "IsRelatedTo"),
-but the same typed link is never duplicated.
+objects can be linked by multiple relation types, but the same typed link is never
+duplicated.
 
-Relation type vocabulary comes from Scholix 3.0 / DataCite metadata schema.
-RDF materialization maps these to SKG-O predicates in `scripts/export_triples.py`.
+RDF materialisation maps relation types to SKG-IF / ext-srv predicate URIs in
+`scripts/export_triples.py` and `schemas/skg_if.py`.
 """
 
 from datetime import UTC, datetime
@@ -19,10 +31,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
 
-# Relation types sourced from Scholix 3.0 / DataCite.  Mapped to SKG-O predicates in
-# `scripts/export_triples.RELATION_PREDICATES`.  Unknown values from the API fall back to
-# "IsRelatedTo".
-RELATION_TYPES = (
+# Relation type vocabulary — three groups:
+
+# ResearchProduct ↔ ResearchProduct  (Scholix 3.0 / DataCite)
+_SCHOLIX_TYPES = (
     "Cites",
     "IsSupplementTo",
     "IsRelatedTo",
@@ -38,15 +50,33 @@ RELATION_TYPES = (
     "IsObsoletedBy",
     "IsReferencedBy",
     "IsSupplementedBy",
-    # Services API entity links (generic and specific)
+)
+
+# Service → Organisation / Venue / RI  (SKG-IF ext-srv)
+_SERVICE_TYPES = (
     "HasOrganisation",            # relevant_organisations — generic fallback
     "HasHostingOrganisation",     # srv:hasHostingOrganisation
     "HasResearchInfrastructure",  # srv:isPartOfResearchInfrastructure
     "HasVenue",                   # srv:hasVenue
 )
 
-# Which external service asserted this edge.
-PROVENANCE_VALUES = ("scholexplorer", "openaire", "openalex", "query_endpoint")
+# ResearchProduct / Service → Agent  (skg-if-hub Agent resolution)
+_AGENT_TYPES = (
+    "HasContributor",   # → Person or Organisation (creator/contributor)
+    "HasFunder",        # → Organisation (funder via projects)
+    "HasAffiliation",   # → Organisation (creator's institutional affiliation)
+)
+
+RELATION_TYPES = _SCHOLIX_TYPES + _SERVICE_TYPES + _AGENT_TYPES
+
+# Which process asserted this edge.
+PROVENANCE_VALUES = (
+    "scholexplorer",     # Scholexplorer link discovery
+    "openaire",          # OpenAIRE Graph API
+    "openalex",          # OpenAlex API
+    "query_endpoint",    # SKG-IF ext-srv query endpoint
+    "agent_resolution",  # Resolved from creator/funder JSONB
+)
 
 
 class Relationship(Base):

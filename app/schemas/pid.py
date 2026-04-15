@@ -7,6 +7,8 @@ Supported PID types and their canonical forms after normalisation:
   - Handle:  `NNN/...`               (prefixes `hdl:`, `https://hdl.handle.net/`,
                                        `http://hdl.handle.net/` stripped)
   - ROR:     `0XXXXXXXX`             (URL prefix `https://ror.org/` stripped)
+  - ORCID:   `0000-0001-2345-6789`   (URL prefix `https://orcid.org/` stripped;
+                                       last character may be X — the ISO 7064 check digit)
 
 All other formats are rejected with a ValueError / HTTP 400.
 
@@ -28,6 +30,10 @@ _HANDLE_RE = re.compile(r"^\d+/.+")  # Must come last — DOIs also match this i
 # ROR IDs are 9-character alphanumeric strings starting with `0`.
 _ROR_RE = re.compile(r"^0[a-z0-9]{8}$", re.IGNORECASE)
 
+# ORCID iDs: 16 digits in 4 groups of 4, separated by hyphens.
+# The last character may be X (ISO 7064 Mod 11-2 check digit).
+_ORCID_RE = re.compile(r"^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$", re.IGNORECASE)
+
 # DOI prefixes: all stripped to bare `10.xxx/...` form.
 _DOI_URL_PREFIXES = ("https://doi.org/", "http://doi.org/", "doi:")
 
@@ -39,6 +45,9 @@ _HANDLE_URL_PREFIXES = ("https://hdl.handle.net/", "http://hdl.handle.net/", "hd
 
 # ROR URL prefix: stripped to bare 9-character ID.
 _ROR_URL_PREFIXES = ("https://ror.org/", "http://ror.org/")
+
+# ORCID URL prefix: stripped to bare `0000-0001-2345-6789` form.
+_ORCID_URL_PREFIXES = ("https://orcid.org/", "http://orcid.org/")
 
 
 def _strip_prefix(v: str, prefixes: tuple[str, ...]) -> str:
@@ -53,7 +62,8 @@ def detect_pid_type(value: str) -> str | None:
     """Detect the PID type from a raw string.
 
     URL-decodes and strips whitespace before matching.  Returns a type string
-    (`"doi"`, `"urn_nbn"`, `"ark"`, `"handle"`) or `None` if unrecognised.
+    (`"doi"`, `"urn_nbn"`, `"ark"`, `"handle"`, `"ror"`, `"orcid"`) or
+    `None` if unrecognised.
     """
     v = unquote(value).strip()
 
@@ -65,6 +75,9 @@ def detect_pid_type(value: str) -> str | None:
         return "urn_nbn"
     if _ARK_RE.match(v):
         return "ark"
+    v_orcid = _strip_prefix(v, _ORCID_URL_PREFIXES)
+    if _ORCID_RE.match(v_orcid):
+        return "orcid"
     v_ror = _strip_prefix(v, _ROR_URL_PREFIXES)
     if _ROR_RE.match(v_ror):
         return "ror"
@@ -84,6 +97,7 @@ def normalise_pid(value: str) -> str:
     """
     v = unquote(value).strip()
     v = _strip_prefix(v, _DOI_URL_PREFIXES)
+    v = _strip_prefix(v, _ORCID_URL_PREFIXES)
     v = _strip_prefix(v, _ROR_URL_PREFIXES)
     v = _strip_prefix(v, _HANDLE_URL_PREFIXES)
     return v

@@ -1,10 +1,14 @@
 """ORM model for the `digital_object` table.
 
-`DigitalObject` is the single entity type for ALL research objects in the system —
-both the source dataset that was looked up and every related object discovered via
-Scholexplorer, OpenAIRE, or OpenAlex.  Using one table simplifies graph queries and
+`DigitalObject` is the single entity table for ALL entity types in the system —
+ResearchProducts (datasets, publications, software), Agents (persons, organisations),
+Services, Venues, and any future types.  Using one table simplifies graph queries and
 deduplication: if the same publication appears in two Scholexplorer links, only one
 row is created (identified by matching PIDs).
+
+Agent entities (persons, organisations) are resolved from creator/funder JSONB fields
+when a stable identifier (ORCID, ROR) is present, and linked via typed relationship
+edges (HasContributor, HasFunder, HasAffiliation).
 
 PID deduplication:
   The `pids` JSONB array is the deduplication key.  On every upsert, incoming PIDs
@@ -31,12 +35,31 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
 
-# Valid values for `object_type` — covers SKG-IF ResearchProduct sub-types and
-# the Agent/Venue entity types reachable via the Services API.
-OBJECT_TYPES = ("dataset", "publication", "software", "service", "organisation", "venue", "other")
+# Valid values for `object_type`.
+# ResearchProduct sub-types (SKG-IF core):
+#   dataset, publication, software
+# Agent sub-types (SKG-IF Agent — resolved from ORCID/ROR identifiers):
+#   person, organisation
+# Infrastructure entity types:
+#   service, venue
+# Fallback:
+#   other
+OBJECT_TYPES = (
+    "dataset", "publication", "software",   # ResearchProduct
+    "person", "organisation",               # Agent
+    "service", "venue",                     # Infrastructure
+    "other",
+)
 
 # Records where the object was first discovered.
-ORIGIN_VALUES = ("source_endpoint", "scholexplorer", "openaire", "openalex", "query_endpoint")
+ORIGIN_VALUES = (
+    "source_endpoint",   # SKG-IF source API (e.g. CESSDA staging)
+    "scholexplorer",     # Scholexplorer link discovery
+    "openaire",          # OpenAIRE Graph API
+    "openalex",          # OpenAlex API
+    "query_endpoint",    # SKG-IF ext-srv query endpoint (Services/Organisations/Venues)
+    "agent_resolution",  # Resolved from creator/funder JSONB in an existing record
+)
 
 
 class DigitalObject(Base):
