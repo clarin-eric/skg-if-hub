@@ -48,6 +48,7 @@ OBJECT_TYPES = (
     "dataset", "publication", "software",   # ResearchProduct
     "person", "organisation",               # Agent
     "service", "venue",                     # Infrastructure
+    "topic", "grant", "datasource",         # Other SKG-IF entity types
     "other",
 )
 
@@ -59,6 +60,7 @@ ORIGIN_VALUES = (
     "openalex",          # OpenAlex API
     "query_endpoint",    # SKG-IF ext-srv query endpoint (Services/Organisations/Venues)
     "agent_resolution",  # Resolved from creator/funder JSONB in an existing record
+    "endpoint_ingest",   # Bulk ingest from a configured SKG-IF endpoint via /admin/ingest
 )
 
 

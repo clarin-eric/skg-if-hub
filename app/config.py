@@ -27,8 +27,13 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     # ── Service identity ────────────────────────────────────────────────────────
-    mess_service_name: str = "CESSDA MESS"
-    mess_service_base_url: str = "https://mess.cessda.eu"
+    mess_service_name: str = "SKG-IF Hub"
+    mess_service_base_url: str = "http://localhost:8001"
+
+    # Optional URL template for linking a stored object back to its source catalogue.
+    # Use `{local_id}` as the placeholder.  Leave empty to hide the link in the UI.
+    # Example (CESSDA): https://datacatalogue.cessda.eu/detail/{local_id}
+    mess_source_catalogue_url: str = ""
 
     # ── Source SKG-IF endpoint ─────────────────────────────────────────────────
     # The upstream service that provides research product metadata as SKG-IF JSON-LD.
@@ -37,13 +42,25 @@ class Settings(BaseSettings):
     # Query-string pattern used to look up a product by PID; `{pid}` is substituted.
     mess_source_pid_filter: str = "filter=identifiers.id:{pid}"
 
-    # ── Query SKG-IF endpoint ──────────────────────────────────────────────────
-    # A second SKG-IF-compliant endpoint used for browsing/searching records.
-    # Defaults to a local API on port 8002 (e.g. a local SKG-IF reference implementation).
-    mess_query_endpoint: str = "http://host.docker.internal:8002/services"
-    # Organisations and venues endpoints on the same API.
-    mess_query_orgs_endpoint: str = "http://host.docker.internal:8002/organisations"
-    mess_query_venues_endpoint: str = "http://host.docker.internal:8002/venues"
+    # ── SKG-IF endpoints ───────────────────────────────────────────────────────
+    # JSON list of SKG-IF-compliant API endpoints.  Each entry may serve any subset
+    # of the eight SKG-IF entity types.  The hub queries all enabled endpoints for
+    # each entity type it needs and deduplicates results by stable PID.
+    #
+    # Two ways to specify URLs per entry:
+    #   "base_url": "<url>"         expands to all standard entity-type paths
+    #   "<type>_url": "<url>"       explicit URL for one type (overrides base_url
+    #                               for that type, or use alone for partial endpoints)
+    #
+    # Known entity types: products, services, organisations, persons, venues,
+    #                     topics, grants, datasources
+    #
+    # Add a new endpoint by appending an entry and restarting.
+    mess_endpoints: str = (
+        '[{"name": "skg-if-service-api",'
+        ' "base_url": "http://host.docker.internal:8002",'
+        ' "enabled": true}]'
+    )
 
     # ── External enrichment APIs ───────────────────────────────────────────────
     # Scholexplorer v3 — discovers dataset↔publication links (Scholix 3.0 format).

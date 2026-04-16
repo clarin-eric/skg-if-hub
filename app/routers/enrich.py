@@ -63,9 +63,7 @@ async def enrich(
     scholexplorer_client = request.app.state.scholexplorer_client
     openaire_client = request.app.state.openaire_client
     openalex_client = request.app.state.openalex_client
-    query_client = request.app.state.query_client
-    org_query_client = request.app.state.org_query_client
-    venue_query_client = request.app.state.venue_query_client
+    endpoints = request.app.state.endpoints
 
     try:
         source_obj, related, was_cached = await run_enrichment(
@@ -75,9 +73,7 @@ async def enrich(
             scholexplorer_client=scholexplorer_client,
             openaire_client=openaire_client,
             openalex_client=openalex_client,
-            query_client=query_client,
-            org_query_client=org_query_client,
-            venue_query_client=venue_query_client,
+            endpoints=endpoints,
             force=force,
         )
     except Exception as exc:

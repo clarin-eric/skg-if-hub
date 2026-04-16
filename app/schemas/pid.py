@@ -26,7 +26,9 @@ from pydantic import BaseModel, field_validator
 _DOI_RE = re.compile(r"^10\.\d{4,9}/.+", re.IGNORECASE)
 _URN_NBN_RE = re.compile(r"^urn:nbn:[a-z]{2}:.+", re.IGNORECASE)
 _ARK_RE = re.compile(r"^ark:/\d{5}/.+", re.IGNORECASE)
-_HANDLE_RE = re.compile(r"^\d+/.+")  # Must come last — DOIs also match this if not pre-checked
+_HANDLE_RE = re.compile(r"^[\d.]+/.+")  # Must come last — DOIs also match this if not pre-checked
+# Handle prefixes may be simple integers (e.g. 11234/1-4816) or dotted sub-prefixes
+# (e.g. 20.500.11752/ILC-568, the CNRI multi-part prefix scheme).
 # ROR IDs are 9-character alphanumeric strings starting with `0`.
 _ROR_RE = re.compile(r"^0[a-z0-9]{8}$", re.IGNORECASE)
 

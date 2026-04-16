@@ -4,14 +4,24 @@ Forwards keyword/filter/pagination parameters to the selected upstream endpoint
 and returns the `@graph` results plus pagination metadata.
 
 Query parameters:
-  source    — which upstream API to query: `service` (default) or `cessda`
+  source    — which upstream API to query (default: ``service``):
+                ``service``      — Services registry (first enabled endpoint)
+                ``cessda``       — CESSDA research products (first endpoint in
+                                   MESS_ENDPOINTS that has a ``products_client``)
+                ``organisation`` — Organisations registry
+                ``person``       — Persons registry
+                ``venue``        — Venues registry
   keyword   — free-text keyword; mapped to the appropriate cf.search.* filter
-  filter    — raw SKG-IF filter string; overrides `keyword` if both are provided
+  filter    — raw SKG-IF filter string; overrides ``keyword`` if both are provided
   page      — 1-based page number (default 1)
   page_size — records per page (default 20, max 100)
 
+The CESSDA products source is looked up dynamically from MESS_ENDPOINTS.  To
+enable it, add the CESSDA API as an entry in MESS_ENDPOINTS with a ``products_url``
+(or ``base_url``).
+
 The endpoint is intentionally lightweight — it does not trigger enrichment.
-Use `/enrich?pid=...` to enrich a specific record once you have its PID.
+Use ``/enrich?pid=...`` to enrich a specific record once you have its PID.
 """
 
 import logging
@@ -19,6 +29,8 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
+
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
@@ -114,17 +126,38 @@ def _parse_node(node: dict) -> QueryResult:
     )
 
 
+@router.get("/config")
+async def ui_config() -> dict:
+    """Return public UI configuration values.
+
+    Used by the static HTML UIs to adapt to the deployment without hardcoding
+    service-specific URLs.  No authentication required.
+
+    Returns:
+        - ``service_name``         — human-readable name of this hub instance
+        - ``source_catalogue_url`` — URL template for linking objects to their source
+                                     catalogue (``{local_id}`` placeholder), or empty
+                                     string if not configured.
+    """
+    return {
+        "service_name": settings.mess_service_name,
+        "source_catalogue_url": settings.mess_source_catalogue_url,
+    }
+
+
 @router.get("/query", response_model=QueryResponse)
 async def query_skg_if(
     request: Request,
-    source: Literal["service", "cessda", "organisation", "venue"] = Query(
+    source: Literal["service", "cessda", "organisation", "person", "venue"] = Query(
         default="service",
         description=(
             "Which upstream API to query: "
-            "`service` = Services (localhost:8002/services), "
+            "`service` = Services registry, "
             "`cessda` = CESSDA products API, "
-            "`organisation` = Organisations (localhost:8002/organisations), "
-            "`venue` = Venues (localhost:8002/venues)"
+            "`organisation` = Organisations registry, "
+            "`person` = Persons registry, "
+            "`venue` = Venues registry. "
+            "Registry queries use the first configured registry (MESS_REGISTRIES)."
         ),
     ),
     keyword: str | None = Query(default=None, description="Keyword to search for"),
@@ -143,12 +176,31 @@ async def query_skg_if(
     Raises:
         502: The upstream API returned an error or is unreachable.
     """
-    client_map = {
-        "cessda": request.app.state.cessda_query_client,
-        "organisation": request.app.state.org_query_client,
-        "venue": request.app.state.venue_query_client,
-    }
-    query_client = client_map.get(source, request.app.state.query_client)
+    all_endpoints = request.app.state.endpoints
+    ep = all_endpoints[0] if all_endpoints else None
+
+    if source == "cessda":
+        # Find the first configured endpoint that serves research products.
+        products_ep = next((e for e in all_endpoints if e.products_client), None)
+        if not products_ep:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "No configured endpoint serves research products. "
+                    "Add the CESSDA API to MESS_ENDPOINTS with a products_url."
+                ),
+            )
+        query_client = products_ep.products_client
+    elif source == "organisation" and ep and ep.org_client:
+        query_client = ep.org_client
+    elif source == "person" and ep and ep.person_client:
+        query_client = ep.person_client
+    elif source == "venue" and ep and ep.venue_client:
+        query_client = ep.venue_client
+    elif ep and ep.services_client:
+        query_client = ep.services_client
+    else:
+        raise HTTPException(status_code=503, detail="No configured endpoint serves that entity type")
 
     try:
         data = await query_client.search(

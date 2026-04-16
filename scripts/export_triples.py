@@ -4,14 +4,14 @@
 Standalone script — decoupled from the FastAPI runtime. Run manually to refresh the
 knowledge graph before rebuilding the QLever index.
 
-Usage (inside the mess-api container):
+Usage (inside the hub-api container):
     python scripts/export_triples.py [--output path] [--format nt|ttl]
 
 Example:
-    docker compose run --rm mess-api python scripts/export_triples.py
+    docker compose run --rm hub-api python scripts/export_triples.py
 
 The output file is then consumed by QLever's IndexBuilderMain to build a binary index.
-QLever and the mess-api container share the same Docker volume at /export.
+QLever and the hub-api container share the same Docker volume at /export.
 
 SKG-IF profile mappings are defined as top-level dicts below — edit them to adjust
 how PostgreSQL columns map to RDF predicates without touching the graph-building logic.

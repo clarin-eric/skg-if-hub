@@ -25,7 +25,7 @@ RUN mkdir /export && chown appuser:appuser /export
 
 USER appuser
 
-EXPOSE 8000
+EXPOSE 8001
 
 # Run migrations then start server
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8001"]

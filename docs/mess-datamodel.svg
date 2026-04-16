@@ -5,7 +5,7 @@
 </defs>
 
 <rect width="980" height="670" fill="#f9fafb"/>
-<text x="490" y="28" text-anchor="middle" font-size="15" font-weight="bold" fill="#111827">CESSDA MESS — Data Model</text>
+<text x="490" y="28" text-anchor="middle" font-size="15" font-weight="bold" fill="#111827">SKG-IF Hub — Data Model</text>
 
 <!-- ── digital_object ──────────────────────────────────────────── -->
 <rect x="20" y="44" width="400" height="606" fill="#f0fdf4" stroke="#86efac" stroke-width="2" rx="6"/>

@@ -1,24 +1,85 @@
 """Client for querying a generic SKG-IF-compatible API endpoint.
 
-Used by the `/api/query` router to browse and search remote SKG-IF endpoints.
-Unlike `SourceEndpointClient`, which is PID-focused and used in the enrichment
-pipeline, this client is designed for keyword/filter search and paginated browsing.
+Used by the enrichment pipeline and the `/api/query` router to browse and search
+remote SKG-IF endpoints.
 
-Two instances are created at startup (in `app/main.py`):
-  - `query_client`        — Service API  (MESS_QUERY_ENDPOINT, e.g. localhost:8002/services)
-  - `cessda_query_client` — CESSDA products API (MESS_SOURCE_ENDPOINT)
+``SKGIFEndpoint`` models one SKG-IF-compliant API instance.  Any such API may serve
+any subset of the eight SKG-IF entity types; clients are only created for entity
+types whose URL is configured.  See ``main.py`` for how endpoints are built from
+``MESS_ENDPOINTS`` config.
 
-Each instance is configured with the endpoint URL and the convenience filter key
-used to map a plain keyword to the appropriate `cf.search.*` filter for that API.
+Standard SKG-IF entity type paths (used when ``base_url`` is given):
+  /products      — Research Products (datasets, publications, software)
+  /services      — Services (SKG-IF ext-srv extension)
+  /organisations — Organisations
+  /persons       — Persons
+  /venues        — Venues
+  /topics        — Topics
+  /grants        — Grants
+  /datasources   — Data Sources
+
+Note: /topics, /grants, /datasources path names follow the SKG-IF naming convention
+but may not yet be implemented in all endpoints.  Missing paths are handled
+gracefully (queries return empty results).
 """
 
 import logging
+from dataclasses import dataclass, field
 
 import httpx
 
 from app.services.http_utils import request_with_backoff
 
 logger = logging.getLogger(__name__)
+
+# Maps entity-type key names (used in config and dataclass) to their standard
+# SKG-IF API path segments.
+ENTITY_TYPE_PATHS: dict[str, str] = {
+    "products":     "/products",
+    "services":     "/services",
+    "organisations": "/organisations",
+    "persons":      "/persons",
+    "venues":       "/venues",
+    "topics":       "/topics",
+    "grants":       "/grants",
+    "datasources":  "/datasources",
+}
+
+# keyword_filter_key defaults per entity type (overridable per endpoint in config).
+ENTITY_TYPE_FILTER_KEYS: dict[str, str] = {
+    "products":     "cf.search.title",   # research product titles
+    "services":     "cf.search.name",
+    "organisations": "cf.search.name",
+    "persons":      "cf.search.name",
+    "venues":       "cf.search.name",
+    "topics":       "cf.search.name",
+    "grants":       "cf.search.name",
+    "datasources":  "cf.search.name",
+}
+
+
+@dataclass
+class SKGIFEndpoint:
+    """A configured SKG-IF-compliant API instance.
+
+    Any SKG-IF endpoint may serve any subset of the eight entity types.  A client
+    is only present for entity types whose URL was explicitly configured (either via
+    ``base_url`` expansion or a per-type ``*_url`` key).  ``None`` means the endpoint
+    does not serve that entity type — callers skip it silently.
+
+    Multiple endpoints may be configured (``MESS_ENDPOINTS``); the hub queries all
+    of them for each entity type and deduplicates results by stable PID.
+    """
+
+    name: str
+    products_client:    "SKGIFQueryClient | None" = field(default=None)
+    services_client:    "SKGIFQueryClient | None" = field(default=None)
+    org_client:         "SKGIFQueryClient | None" = field(default=None)
+    person_client:      "SKGIFQueryClient | None" = field(default=None)
+    venue_client:       "SKGIFQueryClient | None" = field(default=None)
+    topic_client:       "SKGIFQueryClient | None" = field(default=None)
+    grant_client:       "SKGIFQueryClient | None" = field(default=None)
+    datasource_client:  "SKGIFQueryClient | None" = field(default=None)
 
 
 class SKGIFQueryClient:
@@ -50,6 +111,7 @@ class SKGIFQueryClient:
         filter_str: str | None = None,
         page: int = 1,
         page_size: int = 20,
+        embedding: bool = False,
     ) -> dict:
         """Query the remote SKG-IF API and return normalised results.
 
@@ -66,10 +128,12 @@ class SKGIFQueryClient:
             "page_size": <int>,
           }
         """
-        params: dict[str, str | int] = {
+        params: dict[str, str | int | bool] = {
             "page": page,
             "page_size": page_size,
         }
+        if embedding:
+            params["embedding"] = "true"
 
         if filter_str:
             params["filter"] = filter_str
@@ -152,6 +216,19 @@ class SKGIFQueryClient:
             page += 1
         return None
 
+    async def lookup_by_bare_id(self, bare_id: str) -> dict | None:
+        """Find a record by a bare identifier value using the suffix-match filter.
+
+        Uses ``filter=identifiers.id:{bare_id}``, which the skg-if-ServiceServiceAPI
+        supports for ROR and ORCID lookups (matched as a suffix of ``identifiers.value``).
+        Returns the first matching ``@graph`` node, or ``None``.
+        """
+        result = await self.search(
+            filter_str=f"identifiers.id:{bare_id}",
+            page_size=1,
+        )
+        return result["results"][0] if result["results"] else None
+
     async def lookup_by_handle(self, bare_handle: str) -> dict | None:
         """Find a record by a bare handle value (e.g. ``11471/521.1.1``).
 
@@ -163,6 +240,7 @@ class SKGIFQueryClient:
             result = await self.search(
                 filter_str=f"identifiers.value:{prefix}{bare_handle}",
                 page_size=1,
+                embedding=True,
             )
             if result["results"]:
                 return result["results"][0]

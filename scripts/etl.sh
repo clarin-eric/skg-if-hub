@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-API_URL="${MESS_API_URL:-http://localhost:8000}"
+API_URL="${MESS_API_URL:-http://localhost:8001}"
 ADMIN_KEY="${MESS_ADMIN_KEY:-}"
 
 if [[ -z "$ADMIN_KEY" ]]; then
@@ -15,4 +15,4 @@ curl -s -f -X POST "${API_URL}/admin/etl" \
     | python3 -m json.tool
 
 echo ""
-echo "ETL pipeline started. Check logs with: docker compose logs -f mess-api"
+echo "ETL pipeline started. Check logs with: docker compose logs -f hub-api"

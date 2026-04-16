@@ -2,9 +2,10 @@
 
 These endpoints are NOT intended for public use.  They expose operational controls:
   - `GET /admin/stats`   — database row counts and cache health summary
+  - `POST /admin/ingest` — bulk-ingest all (or one) entity type from a named SKG-IF endpoint
 
 To refresh the knowledge graph, run the standalone export script directly:
-    docker compose run --rm mess-api python scripts/export_triples.py
+    docker compose run --rm hub-api python scripts/export_triples.py
 
 Authentication:
   All routes in this router use the `require_admin` dependency, which checks the
@@ -14,7 +15,7 @@ Authentication:
 
 import logging
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,6 +24,7 @@ from app.database import get_session
 from app.models.digital_object import DigitalObject
 from app.models.relationship import Relationship
 from app.schemas.stats import StatsResponse
+from app.services.ingest import ingest_endpoint
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin")
@@ -85,3 +87,46 @@ async def stats(session: AsyncSession = Depends(get_session)) -> StatsResponse:
         objects_by_type=objects_by_type,
         objects_by_origin=objects_by_origin,
     )
+
+
+@router.post("/ingest", dependencies=[Depends(require_admin)])
+async def ingest(
+    request: Request,
+    endpoint: str = Query(..., description="Name of the SKG-IF endpoint to ingest from (must match a name in MESS_ENDPOINTS)"),
+    entity_type: str | None = Query(
+        default=None,
+        description=(
+            "Entity type to ingest. If omitted, all entity types served by this endpoint are ingested. "
+            "Known types: products, services, organisations, persons, venues, topics, grants, datasources."
+        ),
+    ),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Bulk-ingest entities from a named SKG-IF endpoint into the database.
+
+    Pages through every entity type (or a specific one) and upserts each node as a
+    DigitalObject with `origin="endpoint_ingest"`.  No enrichment pipeline steps are
+    triggered — this is a pure SKG-IF-to-DB ingest.
+
+    Nodes without any extractable PIDs are skipped to avoid deduplication failures.
+
+    Returns ingestion counts per entity type, e.g.:
+
+        {
+            "endpoint": "skg-if-service-api",
+            "ingested": {"organisations": 312, "services": 2519},
+            "skipped":  {"organisations": 4}
+        }
+    """
+    try:
+        result = await ingest_endpoint(
+            endpoint_name=endpoint,
+            endpoints=request.app.state.endpoints,
+            session=session,
+            entity_type=entity_type,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    logger.info("Admin ingest completed", extra={"result": result})
+    return result

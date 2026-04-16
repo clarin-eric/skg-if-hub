@@ -62,7 +62,8 @@ class SourceEndpointClient:
             return None
         return graph[0]
 
-    def parse_product(self, product: dict) -> dict:
+    @staticmethod
+    def parse_product(product: dict) -> dict:
         """Extract normalised fields from an SKG-IF ResearchProduct node.
 
         Maps SKG-IF field names to our internal schema.  The `titles` dict may contain

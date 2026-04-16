@@ -2,7 +2,7 @@
 #
 # Workflow:
 #   Step 1: Export triples from PostgreSQL:
-#     docker compose run --rm mess-api python scripts/export_triples.py
+#     docker compose run --rm hub-api python scripts/export_triples.py
 #
 #   Step 2: Build the QLever index (one-time per data refresh):
 #     docker compose -f docker-compose.qlever.yml run --rm indexer
@@ -13,19 +13,19 @@
 #   To refresh: stop qlever, re-run steps 1-3.
 #   Shortcut: bash scripts/rebuild_qlever.sh
 
-name: mess-qlever
+name: skg-if-hub-qlever
 
 networks:
-  mess-net:
+  skg-if-hub-net:
     external: true
-    name: mess-net
+    name: skg-if-hub-net
 
 services:
 
   indexer:
     image: adfreiburg/qlever:commit-36ed965
     user: root
-    networks: [mess-net]
+    networks: [skg-if-hub-net]
     entrypoint: /qlever/qlever-index
     volumes:
       - export:/export
@@ -37,7 +37,7 @@ services:
   qlever:
     image: adfreiburg/qlever:commit-36ed965
     user: root
-    networks: [mess-net]
+    networks: [skg-if-hub-net]
     entrypoint: /qlever/qlever-server
     restart: unless-stopped
     volumes:
@@ -56,6 +56,6 @@ services:
 volumes:
   export:
     external: true
-    name: mess_export
+    name: skg_if_hub_export
   qlever-index:
-    name: mess_qlever_index
+    name: skg_if_hub_qlever_index

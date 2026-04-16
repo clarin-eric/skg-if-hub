@@ -6,7 +6,12 @@ Using shared clients (rather than creating one per request) gives us connection
 pooling, persistent TCP connections, and a single point for timeout configuration.
 
 `app.state` keys (all set during lifespan startup):
-  - `source_client`        — SourceEndpointClient (SKG-IF products API)
+  - `source_client`        — SourceEndpointClient (SKG-IF products source API)
+  - `endpoints`            — list[SKGIFEndpoint]: one entry per configured SKG-IF
+                             endpoint.  Each may serve any subset of the eight entity
+                             types; only present entity types have a non-None client.
+                             To enable the CESSDA products browse UI, add the CESSDA
+                             API as an entry in MESS_ENDPOINTS with a ``products_url``.
   - `scholexplorer_client` — ScholexplorerClient (Scholix link discovery)
   - `openaire_client`      — OpenAIREClient (funder/access metadata)
   - `openalex_client`      — OpenAlexClient (citation metrics, topics)
@@ -18,6 +23,7 @@ not be running, so we do not hold a persistent connection to it.
 All config comes from `app.config.settings` (environment variables).
 """
 
+import json
 import logging
 import logging.config
 from contextlib import asynccontextmanager
@@ -33,7 +39,12 @@ from app.routers import admin, enrich, health, objects, query, sparql, status
 from app.services.openaire import OpenAIREClient
 from app.services.openalex import OpenAlexClient
 from app.services.scholexplorer import ScholexplorerClient
-from app.services.skg_if_query import SKGIFQueryClient
+from app.services.skg_if_query import (
+    ENTITY_TYPE_FILTER_KEYS,
+    ENTITY_TYPE_PATHS,
+    SKGIFEndpoint,
+    SKGIFQueryClient,
+)
 from app.services.source_endpoint import SourceEndpointClient
 
 
@@ -45,7 +56,7 @@ def _configure_logging() -> None:
     `settings.log_level` (env var `LOG_LEVEL`).
 
     To read logs in human-readable form during development:
-        docker-compose logs -f mess-api | jq -r '\"\\(.asctime) \\(.levelname): \\(.message)\"'
+        docker-compose logs -f hub-api | jq -r '\"\\(.asctime) \\(.levelname): \\(.message)\"'
     """
     log_config = {
         "version": 1,
@@ -96,11 +107,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         timeout=timeout,
         follow_redirects=True,
     )
-    query_http = httpx.AsyncClient(
-        timeout=timeout,
-        follow_redirects=True,
-    )
-    cessda_query_http = httpx.AsyncClient(
+    # Single shared connection pool for all registry endpoints (all are low-traffic,
+    # internal or local network calls).
+    registry_http = httpx.AsyncClient(
         timeout=timeout,
         follow_redirects=True,
     )
@@ -121,28 +130,65 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         follow_redirects=True,
     )
 
+    # Build SKGIFEndpoint list from config.  Each entry in MESS_ENDPOINTS describes one
+    # SKG-IF-compliant API that may serve any subset of the eight entity types.
+    #
+    # Two ways to configure URLs per entry:
+    #   "base_url": "<url>"  — expands to all standard entity-type paths
+    #   "<type>_url": "<url>" — explicit URL for a specific type; overrides base_url
+    #                           for that type, or adds a type when no base_url is given
+    #
+    # A client is only created for types that have a URL; absent types stay None.
+    # Client-to-dataclass field mapping:
+    #   products      → products_client
+    #   services      → services_client
+    #   organisations → org_client
+    #   persons       → person_client
+    #   venues        → venue_client
+    #   topics        → topic_client
+    #   grants        → grant_client
+    #   datasources   → datasource_client
+    _CLIENT_FIELD = {
+        "products":      "products_client",
+        "services":      "services_client",
+        "organisations": "org_client",
+        "persons":       "person_client",
+        "venues":        "venue_client",
+        "topics":        "topic_client",
+        "grants":        "grant_client",
+        "datasources":   "datasource_client",
+    }
+
+    endpoint_configs: list[dict] = json.loads(settings.mess_endpoints)
+    endpoints: list[SKGIFEndpoint] = []
+    for cfg in endpoint_configs:
+        if not cfg.get("enabled", True):
+            continue
+        base = cfg.get("base_url", "").rstrip("/")
+        clients: dict[str, SKGIFQueryClient] = {}
+        for entity_type, path in ENTITY_TYPE_PATHS.items():
+            # Explicit per-type URL takes precedence over base_url expansion.
+            url = cfg.get(f"{entity_type}_url") or (f"{base}{path}" if base else None)
+            if not url:
+                continue
+            filter_key = cfg.get(f"{entity_type}_filter_key", ENTITY_TYPE_FILTER_KEYS[entity_type])
+            clients[entity_type] = SKGIFQueryClient(
+                registry_http, endpoint_url=url, keyword_filter_key=filter_key,
+            )
+        endpoints.append(SKGIFEndpoint(
+            name=cfg["name"],
+            **{_CLIENT_FIELD[k]: v for k, v in clients.items()},
+        ))
+    logger.info(
+        "Loaded %d SKG-IF endpoint(s): %s",
+        len(endpoints),
+        [{ep.name: [k for k, v in _CLIENT_FIELD.items()
+                    if getattr(ep, v) is not None]} for ep in endpoints],
+    )
+
     # Wrap clients in service objects and attach to app.state.
     app.state.source_client = SourceEndpointClient(source_http)
-    app.state.query_client = SKGIFQueryClient(
-        query_http,
-        endpoint_url=settings.mess_query_endpoint,
-        keyword_filter_key="cf.search.name",
-    )
-    app.state.cessda_query_client = SKGIFQueryClient(
-        cessda_query_http,
-        endpoint_url=settings.mess_source_endpoint,
-        keyword_filter_key="cf.search.title",
-    )
-    app.state.org_query_client = SKGIFQueryClient(
-        query_http,
-        endpoint_url=settings.mess_query_orgs_endpoint,
-        keyword_filter_key="cf.search.name",
-    )
-    app.state.venue_query_client = SKGIFQueryClient(
-        query_http,
-        endpoint_url=settings.mess_query_venues_endpoint,
-        keyword_filter_key="cf.search.name",
-    )
+    app.state.endpoints = endpoints
     app.state.scholexplorer_client = ScholexplorerClient(scholexplorer_http)
     app.state.openaire_client = OpenAIREClient(openaire_http)
     app.state.openalex_client = OpenAlexClient(openalex_http)
@@ -152,7 +198,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield  # Application runs here
 
     # ── Graceful shutdown: close all HTTP connections ──────────────────────
-    for client in (source_http, query_http, cessda_query_http, scholexplorer_http, openaire_http, openalex_http):
+    for client in (source_http, registry_http, scholexplorer_http, openaire_http, openalex_http):
         await client.aclose()
 
     logger.info("Shutdown complete")
@@ -166,7 +212,7 @@ def create_app() -> FastAPI:
     """
     app = FastAPI(
         title=settings.mess_service_name,
-        description="Metadata Enrichment Semantic Service — SKG-IF enrichment and SPARQL graph.",
+        description="SKG-IF Hub — enrichment and SPARQL knowledge graph.",
         version="0.1.0",
         lifespan=lifespan,
     )

@@ -8,9 +8,9 @@ set -euo pipefail
 
 # Create the shared network if it doesn't exist.
 # Both compose stacks reference it as external so no label conflicts occur.
-docker network create mess-net 2>/dev/null || true
+docker network create skg-if-hub-net 2>/dev/null || true
 
-echo "Starting MESS core stack (preserving data)..."
+echo "Starting SKG-IF Hub (preserving data)..."
 docker compose up -d --build
 echo "Done. Check status with: docker compose ps"
 echo ""

@@ -55,7 +55,7 @@ from app.services.openaire import OpenAIREClient
 from app.services.openalex import OpenAlexClient
 from app.services.pid_validator import pid_to_json, validate_and_normalise
 from app.services.scholexplorer import ScholexplorerClient
-from app.services.skg_if_query import SKGIFQueryClient
+from app.services.skg_if_query import SKGIFEndpoint, SKGIFQueryClient
 from app.services.source_endpoint import SourceEndpointClient
 
 logger = logging.getLogger(__name__)
@@ -234,9 +234,7 @@ async def run_enrichment(
     scholexplorer_client: ScholexplorerClient,
     openaire_client: OpenAIREClient,
     openalex_client: OpenAlexClient,
-    query_client: SKGIFQueryClient | None = None,
-    org_query_client: SKGIFQueryClient | None = None,
-    venue_query_client: SKGIFQueryClient | None = None,
+    endpoints: list[SKGIFEndpoint] | None = None,
     force: bool = False,
 ) -> tuple[DigitalObject, list[tuple[DigitalObject, Relationship]], bool]:
     """Run the full enrichment pipeline for a PID.
@@ -300,30 +298,39 @@ async def run_enrichment(
         # and on force re-enrichment to refresh the cached query_endpoint node
         # (relevant_organisations may have been updated upstream since last enrichment).
         if source_obj.title is None or force:
-            if pid_type == "handle" and query_client:
-                await _enrich_stub_from_query_endpoint(
-                    session, source_obj, pid_value, query_client, object_type="service"
-                )
-            elif pid_type == "ror" and org_query_client:
-                ror_url = f"https://ror.org/{pid_value}"
-                await _enrich_stub_from_query_endpoint(
-                    session, source_obj, ror_url, org_query_client, object_type="organisation",
-                    lookup_fn="identifier",
-                )
+            for endpoint in (endpoints or []):
+                if pid_type == "handle" and endpoint.services_client:
+                    found = await _enrich_stub_from_query_endpoint(
+                        session, source_obj, pid_value, endpoint.services_client, object_type="service"
+                    )
+                elif pid_type == "ror" and endpoint.org_client:
+                    ror_url = f"https://ror.org/{pid_value}"
+                    found = await _enrich_stub_from_query_endpoint(
+                        session, source_obj, ror_url, endpoint.org_client, object_type="organisation",
+                        lookup_fn="identifier",
+                    )
+                else:
+                    continue
+                if found:
+                    break  # first endpoint that has the record wins
 
         # -- Step 2.6: Resolve related organisations from Services API ------------
         # Services records include `relevant_organisations` as ROR URLs.
         # Look each one up in the Organisations endpoint, upsert as a DigitalObject
         # of type "organisation", and create a HasOrganisation relationship so they
         # appear as linked entities in the enrichment response.
-        if org_query_client or venue_query_client:
-            qe = (source_obj.raw_responses or {}).get("query_endpoint")
-            if qe:
-                await _resolve_service_entity_links(
-                    session, source_obj, qe,
-                    org_query_client=org_query_client,
-                    venue_query_client=venue_query_client,
-                )
+        qe = (source_obj.raw_responses or {}).get("query_endpoint")
+        if qe and endpoints:
+            # ServiceServiceAPI is the authoritative source for all entity types it manages.
+            # Use its /organisations and /venues endpoints (via the configured clients) to
+            # resolve org and venue refs from the service record.
+            for endpoint in endpoints:
+                if endpoint.org_client or endpoint.venue_client:
+                    await _resolve_service_entity_links(
+                        session, source_obj, qe,
+                        org_query_client=endpoint.org_client,
+                        venue_query_client=endpoint.venue_client,
+                    )
 
         # -- Step 3: OpenAIRE enrichment of source --------------------------------
         # Query OpenAIRE Graph by DOI to expand the source pids array (OpenAIRE
@@ -331,6 +338,13 @@ async def run_enrichment(
         # dedup ID, add authors with ORCIDs, FOS/SDG domain topics, free-text keywords,
         # funding projects (with funder name, code, jurisdiction), and access metadata.
         await _enrich_source_with_openaire(session, source_obj, openaire_client)
+
+        # -- Step 3.5: Agent resolution ------------------------------------------
+        # Walk the (now-enriched) creators list and resolve any contributor with an
+        # ORCID into a first-class Person DigitalObject linked via HasContributor.
+        # Runs after OpenAIRE enrichment so ORCIDs discovered in that step are included.
+        person_clients = [ep.person_client for ep in (endpoints or []) if ep.person_client]
+        await _resolve_agents(session, source_obj, person_clients=person_clients)
 
         # -- Step 4: Scholexplorer -- loop over all source DOIs -------------------
         # After OpenAIRE expansion source_obj.pids may include additional DOIs;
@@ -417,7 +431,8 @@ async def _enrich_stub_from_query_endpoint(
     query_client: SKGIFQueryClient,
     object_type: str = "service",
     lookup_fn: str = "handle",
-) -> None:
+) -> bool:
+    """Returns True if a matching record was found and the object was updated."""
     """Backfill name and object type for a stub from a Services API endpoint.
 
     Args:
@@ -440,14 +455,14 @@ async def _enrich_stub_from_query_endpoint(
             "Query endpoint lookup failed",
             extra={"object_id": obj.id, "value": lookup_value, "error": str(exc)},
         )
-        return
+        return False
 
     if not node:
-        return
+        return False
 
     name = node.get("name")
     if not name:
-        return
+        return False
 
     updates: dict = {
         "title": name,
@@ -468,11 +483,11 @@ async def _enrich_stub_from_query_endpoint(
         update(DigitalObject).where(DigitalObject.id == obj.id).values(**updates)
     )
     await session.flush()
-    await session.refresh(obj)
     logger.info(
         "Backfilled name from query endpoint",
         extra={"object_id": obj.id, "value": lookup_value, "entity_name": name, "type": object_type},
     )
+    return True
 
 
 async def _resolve_service_entity_links(
@@ -484,7 +499,16 @@ async def _resolve_service_entity_links(
 ) -> None:
     """Resolve all organisation and venue links from a Services API node.
 
-    Processes each specific org-role field with its own relation type:
+    ServiceServiceAPI is the authoritative source for all entity types it manages.
+    Org refs in the service node may be either:
+      - an inline dict  → entity was delivered inline by ServiceServiceAPI
+                          (``embedding=true`` on the service lookup); use directly.
+      - a string IRI    → ``local_identifier`` reference; look up via the
+                          ``/organisations`` endpoint (``org_query_client``).
+                          Falls back to a minimal IRI-derived stub when no client
+                          is configured or the record is not found.
+
+    Relation types per field:
       - ``srv_has_hosting_organisation``    → ``HasHostingOrganisation``
       - ``srv_has_research_infrastructure`` → ``HasResearchInfrastructure``
       - ``relevant_organisations``          → ``HasOrganisation`` (generic fallback)
@@ -492,14 +516,14 @@ async def _resolve_service_entity_links(
 
     ``upsert_relationship`` is idempotent so re-running is safe.
     """
-    if org_query_client:
-        for field, rel_type in (
-            ("srv_has_hosting_organisation",    "HasHostingOrganisation"),
-            ("srv_has_research_infrastructure", "HasResearchInfrastructure"),
-            ("relevant_organisations",          "HasOrganisation"),
-        ):
-            for ref in (qe_node.get(field) or []):
-                await _resolve_org_ref(session, source_obj, ref, rel_type, org_query_client)
+    for field, rel_type in (
+        ("srv_has_hosting_organisation",    "HasHostingOrganisation"),
+        ("srv_has_research_infrastructure", "HasResearchInfrastructure"),
+        ("relevant_organisations",          "HasOrganisation"),
+    ):
+        for ref in (qe_node.get(field) or []):
+            await _resolve_org_ref(session, source_obj, ref, rel_type,
+                                   org_query_client=org_query_client)
 
     if venue_query_client:
         for ref in (qe_node.get("srv_venues") or []):
@@ -509,50 +533,110 @@ async def _resolve_service_entity_links(
 async def _resolve_org_ref(
     session: AsyncSession,
     source_obj: DigitalObject,
-    ref: str,
+    ref: str | dict,
     relation_type: str,
-    org_query_client: SKGIFQueryClient,
+    org_query_client: SKGIFQueryClient | None = None,
 ) -> None:
-    """Look up a single organisation ref, upsert it, and create a typed relationship."""
-    if not isinstance(ref, str):
-        return
-    try:
-        if "/skg-if/sandbox/" in ref:
-            node = await org_query_client.lookup_by_local_identifier(ref)
+    """Upsert an organisation from a service node ref, then link it.
+
+    ServiceServiceAPI is the authoritative source.  Refs come in two forms:
+
+    - ``dict``   — inline entity already delivered by ServiceServiceAPI via
+                   ``embedding=true``; used directly as an efficient shortcut.
+                   Stored with ``origin="embedded_entity"`` and
+                   ``raw_responses["_embedded_from"]`` set to the source
+                   service's ``local_identifier`` so the provenance is clear.
+    - ``str``    — ``local_identifier`` IRI; resolved via ``/organisations``
+                   (``org_query_client``).  Falls back to a minimal IRI-derived
+                   stub when no client is configured or the record is not found.
+    """
+    # Determine the local_identifier of the containing service for provenance.
+    service_lid = (source_obj.raw_responses or {}).get("query_endpoint", {}).get("local_identifier")
+
+    if isinstance(ref, dict):
+        # Inline entity from ServiceServiceAPI embedded response.
+        node = ref
+        name = node.get("name")
+        pids = _node_identifiers_to_pids(node)
+        # Always include the node's local_identifier as an additional local PID so that
+        # upsert_digital_object can match an existing record that was stored under the
+        # sandbox IRI before external identifiers were available.
+        node_lid = node.get("local_identifier")
+        if node_lid and node_lid.startswith("http"):
+            local_pid = {"type": "local", "value": node_lid}
+            if not any(p.get("value") == node_lid for p in pids):
+                pids = [local_pid] + pids
+        if not pids:
+            if node_lid and "/ror.org/" in node_lid:
+                pids = [{"type": "ror", "value": node_lid.rstrip("/").rsplit("/", 1)[-1]}]
+            elif node_lid:
+                pids = [{"type": "local", "value": node_lid}]
+        if not pids:
+            return
+        raw = {"query_endpoint": node, "_embedded_from": service_lid or source_obj.source_local_id}
+        origin = "embedded_entity"
+
+    elif isinstance(ref, str):
+        node = None
+        name = None
+
+        # Primary path: ask ServiceServiceAPI's /organisations endpoint.
+        if org_query_client:
+            try:
+                node = await org_query_client.lookup_by_local_identifier(ref)
+                if not node and "/ror.org/" in ref:
+                    node = await org_query_client.lookup_by_identifier("", ref)
+            except Exception as exc:
+                logger.warning(
+                    "Org lookup failed",
+                    extra={"ref": ref, "source_id": source_obj.id, "error": str(exc)},
+                )
+
+        if node:
+            name = node.get("name")
+            pids = _node_identifiers_to_pids(node)
+            if not pids and node.get("local_identifier"):
+                lid = node["local_identifier"]
+                if "/ror.org/" in lid:
+                    pids = [{"type": "ror", "value": lid.rstrip("/").rsplit("/", 1)[-1]}]
+                else:
+                    pids = [{"type": "local", "value": lid}]
+            # Also include the original ref as a local PID so that upsert_digital_object
+            # can find any existing record keyed on that sandbox IRI and merge the two
+            # records together (rather than creating a duplicate with only the ROR PID).
+            if ref.startswith("http") and "/ror.org/" not in ref:
+                local_pid = {"type": "local", "value": ref}
+                if not any(p.get("value") == ref for p in pids):
+                    pids = [local_pid] + pids
         else:
-            node = await org_query_client.lookup_by_identifier("", ref)
-    except Exception as exc:
-        logger.warning(
-            "Organisation lookup failed",
-            extra={"ref": ref, "source_id": source_obj.id, "rel": relation_type, "error": str(exc)},
-        )
-        return
+            # Fallback: build a minimal stub from the IRI alone.
+            if "/ror.org/" in ref:
+                pids = [{"type": "ror", "value": ref.rstrip("/").rsplit("/", 1)[-1]}]
+            elif ref.startswith("http"):
+                pids = [{"type": "local", "value": ref}]
+            else:
+                return
 
-    if not node:
-        logger.debug("Organisation not found in query endpoint", extra={"ref": ref})
-        return
+        if not pids:
+            return
+        raw = {"query_endpoint": node} if node else {}
+        origin = "query_endpoint"
 
-    name = node.get("name")
-    pids = _node_identifiers_to_pids(node)
-    if not pids:
-        if "/ror.org/" in ref:
-            ror_bare = ref.rstrip("/").rsplit("/", 1)[-1]
-            pids = [{"type": "ror", "value": ror_bare}]
-        elif node.get("local_identifier"):
-            pids = [{"type": "local", "value": node["local_identifier"]}]
+    else:
+        return
 
     org_obj = await upsert_digital_object(session, {
         "pids": pids,
         "object_type": "organisation",
         "title": name,
-        "origin": "query_endpoint",
-        "raw_responses": {"query_endpoint": node},
+        "origin": origin,
+        "raw_responses": raw,
     })
     await upsert_relationship(session, source_obj.id, org_obj.id, relation_type, "query_endpoint")
     logger.info(
         "Resolved organisation link",
         extra={"source_id": source_obj.id, "org_id": org_obj.id,
-               "entity_name": name, "rel": relation_type},
+               "entity_name": name, "rel": relation_type, "origin": origin},
     )
 
 
@@ -597,6 +681,70 @@ async def _resolve_venue_ref(
         "Resolved venue link",
         extra={"source_id": source_obj.id, "venue_id": venue_obj.id, "entity_name": name},
     )
+
+
+async def _resolve_agents(
+    session: AsyncSession,
+    source_obj: DigitalObject,
+    person_clients: list[SKGIFQueryClient] | None = None,
+) -> None:
+    """Resolve Person agents from the source object's creators JSONB field.
+
+    For each creator that carries an ``orcid`` key (bare ORCID, e.g.
+    ``0000-0001-2345-6789``), this function:
+
+    1. Queries each configured registry's ``/persons`` endpoint in turn using the
+       ``identifiers.id`` suffix-match filter to backfill richer metadata (family
+       name, given name).  Stops at the first registry that has the record.
+    2. Upserts a ``DigitalObject`` with ``object_type="person"`` and
+       ``pids=[{"type": "orcid", "value": bare_orcid}]``.  The ORCID is the
+       deduplication key so re-running is safe.
+    3. Creates a ``HasContributor`` relationship from the source object to the person.
+
+    Runs after OpenAIRE enrichment (step 3) so that ORCIDs discovered through
+    OpenAIRE are included.  Skips creators without an ORCID — name-only entries
+    cannot be reliably deduplicated.
+    """
+    for creator in (source_obj.creators or []):
+        orcid = creator.get("orcid")
+        if not orcid:
+            continue
+        name = creator.get("name")
+
+        node: dict | None = None
+        for client in (person_clients or []):
+            try:
+                node = await client.lookup_by_bare_id(orcid)
+                if node:
+                    break  # first registry that knows this person wins
+            except Exception as exc:
+                logger.debug(
+                    "Person lookup failed",
+                    extra={"orcid": orcid, "source_id": source_obj.id, "error": str(exc)},
+                )
+
+        # Prefer the persons endpoint name when we don't already have one.
+        if node and not name:
+            name = (
+                node.get("name")
+                or " ".join(filter(None, [node.get("given_name"), node.get("family_name")]))
+                or None
+            )
+
+        person_obj = await upsert_digital_object(session, {
+            "pids": [{"type": "orcid", "value": orcid}],
+            "object_type": "person",
+            "title": name,
+            "origin": "agent_resolution",
+            "raw_responses": {"query_endpoint": node} if node else {},
+        })
+        await upsert_relationship(
+            session, source_obj.id, person_obj.id, "HasContributor", "agent_resolution"
+        )
+        logger.info(
+            "Resolved contributor link",
+            extra={"source_id": source_obj.id, "person_id": person_obj.id, "orcid": orcid},
+        )
 
 
 def _node_identifiers_to_pids(node: dict) -> list[dict]:

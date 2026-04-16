@@ -1,9 +1,9 @@
-name: mess
+name: skg-if-hub
 
 networks:
-  mess-net:
+  skg-if-hub-net:
     external: true
-    name: mess-net
+    name: skg-if-hub-net
 
 services:
 
@@ -11,7 +11,7 @@ services:
     image: postgres:16.9
     restart: unless-stopped
     shm_size: 256mb
-    networks: [mess-net]
+    networks: [skg-if-hub-net]
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-mess}
       POSTGRES_USER: ${POSTGRES_USER:-mess}
@@ -25,12 +25,12 @@ services:
       retries: 5
       start_period: 30s
 
-  mess-api:
+  hub-api:
     build:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
-    networks: [mess-net]
+    networks: [skg-if-hub-net]
     env_file: .env
     environment:
       POSTGRES_HOST: postgres
@@ -39,12 +39,12 @@ services:
     volumes:
       - export:/export
     ports:
-      - "8000:8000"
+      - "8001:8001"
     depends_on:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8000/health || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8001/health || exit 1"]
       interval: 15s
       timeout: 10s
       retries: 3
@@ -52,6 +52,6 @@ services:
 
 volumes:
   pgdata:
-    name: mess_pgdata
+    name: skg_if_hub_pgdata
   export:
-    name: mess_export
+    name: skg_if_hub_export

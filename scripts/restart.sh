@@ -3,7 +3,7 @@
 # Pass --qlever to also restart the QLever SPARQL store (does NOT rebuild the index).
 set -euo pipefail
 
-echo "Restarting MESS core stack..."
+echo "Restarting SKG-IF Hub..."
 docker compose restart
 
 if [[ "${1:-}" == "--qlever" ]]; then
