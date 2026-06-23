@@ -11,7 +11,12 @@ Typical usage:
     pid_dict = pid_to_json(pid_type, pid_value)             # {"type": "doi", "value": "10..."}
 """
 
-from app.schemas.pid import detect_pid_type, normalise_pid
+from app.schemas.pid import SCHEME_REGISTRY, detect_pid_type, normalise_pid
+
+# Human-readable list of all detectable (Tier 1) types for error messages.
+_ACCEPTED_TYPES = ", ".join(
+    s.name.upper() for s in SCHEME_REGISTRY.values() if s.tier == 1
+)
 
 
 def validate_and_normalise(raw_pid: str) -> tuple[str, str]:
@@ -34,7 +39,7 @@ def validate_and_normalise(raw_pid: str) -> tuple[str, str]:
     if pid_type is None:
         raise ValueError(
             f"Unsupported PID format: '{raw_pid}'. "
-            "Accepted types: DOI (10.xxx/...), Handle (NNN/... or hdl:NNN/...), URN:NBN, ARK."
+            f"Accepted types: {_ACCEPTED_TYPES}."
         )
     return pid_type, normalise_pid(raw_pid)
 

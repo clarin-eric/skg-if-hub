@@ -122,9 +122,11 @@
     .badge-type         { background: var(--blue-light); color: var(--blue); }
     .badge-service      { background: #eef2ff; color: #4338ca; }
     .badge-organisation { background: #fffbeb; color: #b45309; }
+    .badge-clash        { background: var(--blue-light); color: var(--blue); border: 1.5px solid #f59e0b; }
     .badge-venue        { background: #f0fdfa; color: #0f766e; }
     .badge-access { background: var(--green-light); color: var(--green); }
     .badge-closed { background: #fef3c7; color: #92400e; }
+    .badge-unknown { background: var(--gray-light); color: var(--gray); font-style: italic; }
 
     .stat { font-size: 0.9rem; color: var(--gray); }
     .stat strong { color: var(--text); }
@@ -258,8 +260,11 @@
 </header>
 
 <div class="search-bar">
-  <input id="pid-input" type="text" placeholder="e.g. 10.4232/1.14377" autocomplete="off" />
-  <button id="enrich-btn" onclick="doEnrich()">Enrich</button>
+  <input id="pid-input" type="text" placeholder="e.g. 10.4232/1.14377  or  https://marketplace.sshopencloud.eu/…" autocomplete="off" style="max-width:560px" />
+  <select id="endpoint-select" style="display:none;padding:7px 10px;border:1px solid var(--border);border-radius:var(--radius);font-size:0.88rem;background:#fff;color:var(--text)">
+    <option value="">— select endpoint —</option>
+  </select>
+  <button id="enrich-btn" onclick="doEnrich(true)">Enrich</button>
 </div>
 
 <div class="main">
@@ -280,21 +285,88 @@
 </div>
 
 <script>
-  const pidInput = document.getElementById('pid-input');
-  const btn = document.getElementById('enrich-btn');
-  const spinner = document.getElementById('spinner');
-  const errorBanner = document.getElementById('error-banner');
-  const results = document.getElementById('results');
+  const pidInput      = document.getElementById('pid-input');
+  const endpointSel   = document.getElementById('endpoint-select');
+  const btn           = document.getElementById('enrich-btn');
+  const spinner       = document.getElementById('spinner');
+  const errorBanner   = document.getElementById('error-banner');
+  const results       = document.getElementById('results');
 
   let _lastJson = null;
 
-  pidInput.addEventListener('keydown', e => { if (e.key === 'Enter') doEnrich(); });
+  // Read URL params — endpoint and entity_type are passed by query.html's Enrich link.
+  const _urlParams   = new URLSearchParams(location.search);
+  const _urlPid      = _urlParams.get('pid');
+  const _urlEndpoint = _urlParams.get('endpoint') || '';
+  const _urlType     = _urlParams.get('entity_type') || '';
 
-  // Pre-fill PID from ?pid= URL param (e.g. when linked from graph.html)
-  const urlPid = new URLSearchParams(location.search).get('pid');
-  if (urlPid) { pidInput.value = urlPid; doEnrich(); }
+  pidInput.addEventListener('keydown', e => { if (e.key === 'Enter') doEnrich(true); });
 
-  async function doEnrich() {
+  // Show endpoint dropdown when the PID looks like a URL (not a bare DOI/Handle).
+  pidInput.addEventListener('input', () => {
+    const v = pidInput.value.trim();
+    endpointSel.style.display = /^https?:\/\//i.test(v) ? '' : 'none';
+  });
+
+  // Load endpoint list for the dropdown.
+  fetch('/api/endpoints').then(r => r.json()).then(eps => {
+    eps.forEach(ep => {
+      const opt = document.createElement('option');
+      opt.value = ep.name;
+      opt.textContent = ep.name.replace(/-/g,' ').replace(/\b\w/g, c => c.toUpperCase());
+      endpointSel.appendChild(opt);
+    });
+    // Pre-select endpoint from URL param if present.
+    if (_urlEndpoint) endpointSel.value = _urlEndpoint;
+  }).catch(() => {});
+
+  // Build the /enrich query string, including endpoint/entity_type when available.
+  function enrichParams(pid, force, cacheOnly) {
+    const p = new URLSearchParams({ pid });
+    const ep = endpointSel.style.display !== 'none' ? endpointSel.value : _urlEndpoint;
+    if (ep)        p.set('endpoint', ep);
+    if (_urlType)  p.set('entity_type', _urlType);
+    if (force)     p.set('force', 'true');
+    if (cacheOnly) p.set('cache_only', 'true');
+    return p.toString();
+  }
+
+  // Pre-fill PID from URL param (linked from browse/graph/query — show cached, don't force).
+  if (_urlPid) {
+    pidInput.value = _urlPid;
+    if (/^https?:\/\//i.test(_urlPid)) endpointSel.style.display = '';
+    loadCached(_urlPid);
+  }
+
+  async function loadCached(pid) {
+    spinner.classList.add('active');
+    errorBanner.classList.remove('active');
+    results.classList.remove('active');
+    results.innerHTML = '';
+    try {
+      const resp = await fetch(`/enrich?${enrichParams(pid, false, true)}`);
+      const text = await resp.text();
+      if (resp.status === 404) {
+        doEnrich(false);
+        return;
+      }
+      if (!resp.ok) {
+        let msg = text;
+        try { msg = JSON.parse(text).detail || text; } catch (_) {}
+        throw new Error(msg);
+      }
+      const payload = JSON.parse(text);
+      _lastJson = payload.data;
+      render(payload.data['@graph'] || [], payload.cached);
+    } catch (err) {
+      errorBanner.textContent = err.message || 'Unknown error';
+      errorBanner.classList.add('active');
+    } finally {
+      spinner.classList.remove('active');
+    }
+  }
+
+  async function doEnrich(force = true) {
     const pid = pidInput.value.trim();
     if (!pid) return;
 
@@ -305,7 +377,7 @@
     results.innerHTML = '';
 
     try {
-      const resp = await fetch(`/enrich?pid=${encodeURIComponent(pid)}`);
+      const resp = await fetch(`/enrich?${enrichParams(pid, force, false)}`);
       const text = await resp.text();
       if (!resp.ok) {
         let msg = text;
@@ -384,7 +456,7 @@
 
     // Type + lifecycle/invocation badges + access
     html += '<div class="meta-row" style="margin-top:10px">';
-    if (src.type) html += `<span class="badge ${typeBadge(src.type)}">${esc(src.type)}</span>`;
+    if (src.type) html += `<span class="badge ${typeBadge(src.type)}">${esc(typeLabel(src.type))}</span>`;
     if (src.access) {
       const t = src.access.type || '';
       const isOpen = /open/i.test(t);
@@ -395,7 +467,9 @@
       html += `<span class="badge badge-type">${esc(label)}</span>`;
     });
     (src.srv_life_cycle_status || []).forEach(v => {
-      const label = v.split('/').pop();
+      let label = v.split('/').pop();
+      // Strip field-name prefixes like "life_cycle_status-" from non-URI values
+      label = label.replace(/^(?:srv[_-]?)?life[_-]?cycle[_-]?status[_-]/i, '');
       html += `<span class="badge" style="background:#f3e8ff;color:#6b21a8">${esc(label)}</span>`;
     });
     html += '</div>';
@@ -492,7 +566,7 @@
         html += '<div class="related-card">';
         html += `<div class="title">${esc(obj.title || obj['@id'])}</div>`;
         html += '<div class="meta-row">';
-        if (obj.type) html += `<span class="badge ${typeBadge(obj.type)}">${esc(obj.type)}</span>`;
+        if (obj.type) html += `<span class="badge ${typeBadge(obj.type)}">${esc(typeLabel(obj.type))}</span>`;
         if (obj.access) {
           const t = obj.access.type || obj.access.url && 'open' || '';
           if (t) {
@@ -500,9 +574,23 @@
             html += `<span class="badge ${isOpen ? 'badge-access' : 'badge-closed'}">${esc(t)}</span>`;
           }
         }
-        const relIds = renderIdentifiers(obj.identifiers);
-        if (relIds) html += relIds;
+        (obj.types || []).forEach(t => { html += `<span class="badge badge-type">${esc(t.replace(/_/g,' '))}</span>`; });
         html += '</div>';
+
+        // Identifiers below badges (consistent with Charles University ROR placement).
+        const relIds = renderIdentifiers(obj.identifiers);
+        if (relIds) {
+          html += `<div style="margin-top:4px;font-size:0.82rem">${relIds}</div>`;
+        } else {
+          const localId = (obj.identifiers || []).find(i => (i.scheme||'').toLowerCase() === 'local_identifier');
+          if (localId && localId.value) {
+            html += `<div style="margin-top:4px;font-size:0.82rem"><span class="ext-link" style="color:var(--gray)">${esc(localId.value)}</span></div>`;
+          }
+        }
+
+        if (obj.website) {
+          html += `<div style="margin-top:4px;font-size:0.82rem"><span style="color:var(--gray)">Website: </span><a class="doi-link" href="${esc(obj.website)}" target="_blank">${esc(obj.website)}</a></div>`;
+        }
 
         if (obj.citationCount != null) {
           html += `<div class="stat"><strong>${obj.citationCount}</strong> citations</div>`;
@@ -568,6 +656,7 @@
       const scheme = (i.scheme || '').toLowerCase();
       const val    = i.value || '';
       if (!val) return '';
+      if (scheme === 'local_identifier') return ''; // internal; shown separately if needed
       let href = null;
       let label = `${scheme}:${val}`;
       if (scheme === 'doi') {
@@ -623,10 +712,31 @@
     if (!mess) return '';
     let html = '<div class="provenance-section">';
 
-    // Data sources row
+    // Data sources row — amber border on sources that have clashes with existing data.
     if ((mess.data_sources || []).length) {
+      const clashSources = new Set(
+        Object.values(mess.clashes || {}).map(c => c.source)
+      );
       html += '<div class="prov-sources"><strong>Data from:</strong> ';
-      html += mess.data_sources.map(s => `<span class="badge badge-type">${esc(s)}</span>`).join(' ');
+      // Map internal key names to actual endpoint names where known.
+      const srcNameMap = {
+        source_endpoint: mess.source_endpoint_name || 'source-endpoint',
+        query_endpoint:  mess.query_endpoint_name  || 'query-endpoint',
+        openaire:        'OpenAIRE',
+        scholexplorer:   'Scholexplorer',
+        openalex:        'OpenAlex',
+      };
+      html += mess.data_sources.map(s => {
+        const label = srcNameMap[s] || s;
+        const cls = clashSources.has(s) ? 'badge-clash' : 'badge-type';
+        const title = clashSources.has(s)
+          ? ` title="⚠ ${esc(label)} data conflicts with source on: ${
+              Object.entries(mess.clashes).filter(([,v])=>v.source===s)
+                .map(([f,v])=>`${f} (source: ${v.existing}, ${s}: ${v.incoming})`).join('; ')
+            }"`
+          : '';
+        return `<span class="badge ${cls}"${title}>${esc(label)}</span>`;
+      }).join(' ');
       html += '</div>';
     }
 
@@ -706,8 +816,14 @@
   });
 
   function typeBadge(type) {
-    const map = { service: 'badge-service', organisation: 'badge-organisation', venue: 'badge-venue' };
+    const map = { service: 'badge-service', organisation: 'badge-organisation', venue: 'badge-venue',
+                  unknown: 'badge-unknown' };
     return map[(type || '').toLowerCase()] || 'badge-type';
+  }
+
+  const _TYPE_LABELS = { organisation: 'org', publication: 'pub', datasource: 'datasrc' };
+  function typeLabel(type) {
+    return _TYPE_LABELS[(type || '').toLowerCase()] || type || '';
   }
 
   function esc(s) {

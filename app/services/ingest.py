@@ -204,11 +204,11 @@ def _parse_node(entity_type: str, node: dict, endpoint_name: str) -> dict | None
     # Minimal parser for remaining entity types.
     pids = _node_identifiers_to_pids(node)
 
-    # Fallback: use local_identifier as a typed PID if no standard identifiers found.
+    # Fallback: use local_identifier as a Tier 3 PID if no standard identifiers found.
     if not pids:
         local_id = node.get("local_identifier") or node.get("localIdentifier")
         if local_id:
-            pids = [{"type": "local", "value": local_id}]
+            pids = [{"type": "local_identifier", "value": local_id, "origin": endpoint_name}]
 
     if not pids:
         logger.debug(
@@ -237,7 +237,7 @@ def _parse_service_node(node: dict, endpoint_name: str) -> dict | None:
 
     Extracts:
     - pids           — from ``identifiers`` (scheme-normalised); falls back to
-                       ``local_identifier`` typed as ``"local"``.
+                       ``local_identifier`` as a Tier 3 PID with ``origin=endpoint_name``.
     - title          — from flat ``name`` field.
     - keywords       — merged ``keywords`` + ``srv_keywords``, deduplicated, order
                        preserved (base keywords first, then srv_keywords appended).
@@ -257,7 +257,7 @@ def _parse_service_node(node: dict, endpoint_name: str) -> dict | None:
 
     local_id = node.get("local_identifier") or node.get("localIdentifier")
     if not pids and local_id:
-        pids = [{"type": "local", "value": local_id}]
+        pids = [{"type": "local_identifier", "value": local_id, "origin": endpoint_name}]
 
     if not pids:
         logger.debug(

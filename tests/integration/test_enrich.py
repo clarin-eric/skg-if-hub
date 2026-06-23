@@ -11,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.database import get_session
 from app.main import create_app
+from app.services.skg_if_query import SKGIFEndpoint
 
 FIXTURES = Path(__file__).parent.parent / "fixtures"
 
@@ -96,7 +97,7 @@ async def test_enrich_returns_skg_if(enrich_client, db_session):
         }
     )
 
-    app.state.source_client = source_mock
+    app.state.source_endpoint = SKGIFEndpoint(name="test-source", is_source=True, products_client=source_mock)
     app.state.scholexplorer_client = scholex_mock
     app.state.openaire_client = openaire_mock
     app.state.openalex_client = openalex_mock
@@ -136,7 +137,7 @@ async def test_enrich_doi_url_normalised(enrich_client):
     openaire_mock = AsyncMock()
     openalex_mock = AsyncMock()
 
-    app.state.source_client = source_mock
+    app.state.source_endpoint = SKGIFEndpoint(name="test-source", is_source=True, products_client=source_mock)
     app.state.scholexplorer_client = scholex_mock
     app.state.openaire_client = openaire_mock
     app.state.openalex_client = openalex_mock

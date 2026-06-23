@@ -54,6 +54,17 @@
       font-size: 0.95rem;
     }
     .toolbar input[type="text"]:focus { outline: 2px solid var(--blue); border-color: transparent; }
+    .toolbar select {
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      font-size: 0.88rem;
+      background: #fff;
+      color: var(--text);
+      cursor: pointer;
+      max-width: 200px;
+    }
+    .toolbar select:focus { outline: 2px solid var(--blue); border-color: transparent; }
     .toolbar button {
       padding: 8px 20px;
       background: var(--blue);
@@ -67,19 +78,7 @@
     .toolbar button:hover { background: #154a88; }
     .toolbar button:disabled { opacity: 0.5; cursor: default; }
     .toolbar-sep { width: 1px; height: 28px; background: var(--border); margin: 0 4px; }
-    .toolbar-label { font-size: 0.82rem; font-weight: 600; color: var(--gray); text-transform: uppercase; letter-spacing: 0.05em; }
-    .source-btn {
-      padding: 5px 14px;
-      border: 1px solid var(--border);
-      border-radius: 20px;
-      background: #fff;
-      font-size: 0.82rem;
-      cursor: pointer;
-      color: var(--gray);
-      font-weight: 500;
-    }
-    .source-btn:hover { border-color: var(--blue); color: var(--blue); }
-    .source-btn.active { background: var(--blue); color: #fff; border-color: var(--blue); font-weight: 600; }
+    .toolbar-label { font-size: 0.82rem; font-weight: 600; color: var(--gray); text-transform: uppercase; letter-spacing: 0.05em; white-space: nowrap; }
     .filter-toggle {
       font-size: 0.82rem;
       color: var(--blue);
@@ -114,6 +113,7 @@
       display: flex;
       align-items: center;
       gap: 8px;
+      flex-wrap: wrap;
     }
     .results-meta strong { color: var(--text); }
     .source-tag {
@@ -125,8 +125,18 @@
       text-transform: uppercase;
       letter-spacing: 0.04em;
     }
-    .source-tag-service { background: var(--blue-light); color: var(--blue); }
-    .source-tag-cessda  { background: var(--green-light); color: var(--green); }
+    .source-tag-ep   { background: var(--blue-light); color: var(--blue); }
+    .source-tag-type { background: var(--gray-light);  color: var(--gray); }
+
+    .api-call {
+      font-size: 0.78rem;
+      font-family: monospace;
+      color: var(--gray);
+      margin-bottom: 12px;
+      word-break: break-all;
+    }
+    .api-call a { color: var(--gray); text-decoration: none; }
+    .api-call a:hover { color: var(--blue); text-decoration: underline; }
 
     .record-list { display: flex; flex-direction: column; gap: 10px; }
 
@@ -209,6 +219,73 @@
 
     #results { display: none; }
     #results.active { display: block; }
+
+    .details-btn {
+      padding: 6px 14px;
+      background: var(--gray-light);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .details-btn:hover { background: var(--border); }
+
+    .unsuitable-pid {
+      font-size: 0.75rem;
+      color: var(--gray);
+      font-style: italic;
+      padding: 4px 6px;
+      white-space: nowrap;
+    }
+
+    .modal-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.45);
+      z-index: 1000;
+      overflow-y: auto;
+      padding: 40px 16px;
+    }
+    .modal-overlay.active { display: block; }
+    .modal-box {
+      background: #fff;
+      border-radius: var(--radius);
+      max-width: 740px;
+      margin: 0 auto;
+      box-shadow: 0 8px 32px rgba(0,0,0,0.22);
+    }
+    .modal-header {
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+    }
+    .modal-title { font-size: 0.95rem; font-weight: 700; flex: 1; }
+    .modal-close {
+      background: none; border: none; font-size: 1.1rem;
+      cursor: pointer; color: var(--gray); padding: 0 4px; line-height: 1;
+    }
+    .modal-close:hover { color: var(--text); }
+    .detail-table { width: 100%; border-collapse: collapse; font-size: 0.83rem; }
+    .detail-table td { padding: 7px 16px; vertical-align: top; border-bottom: 1px solid var(--border); }
+    .detail-table tr:last-child td { border-bottom: none; }
+    .detail-table td:first-child {
+      width: 170px; min-width: 120px; font-family: monospace; font-size: 0.76rem;
+      font-weight: 600; color: var(--gray); white-space: nowrap;
+    }
+    .detail-table td:last-child { word-break: break-word; }
+    .detail-table tr:hover td { background: var(--gray-light); }
+    .detail-json {
+      font-family: monospace; font-size: 0.76rem; color: var(--text);
+      white-space: pre-wrap; word-break: break-all;
+      max-height: 180px; overflow-y: auto;
+      background: var(--gray-light); padding: 6px 8px; border-radius: 4px;
+    }
   </style>
 </head>
 <body>
@@ -226,11 +303,14 @@
 </header>
 
 <div class="toolbar">
-  <span class="toolbar-label">Source</span>
-  <button class="source-btn active" id="btn-service" onclick="setSource('service')">Service</button>
-  <button class="source-btn" id="btn-cessda" onclick="setSource('cessda')">CESSDA</button>
-  <button class="source-btn" id="btn-organisation" onclick="setSource('organisation')">Organisation</button>
-  <button class="source-btn" id="btn-venue" onclick="setSource('venue')">Venue</button>
+  <label class="toolbar-label" for="endpoint-select">Endpoint</label>
+  <select id="endpoint-select" onchange="onEndpointChange()">
+    <option value="">Loading…</option>
+  </select>
+  <label class="toolbar-label" for="type-select">Type</label>
+  <select id="type-select" onchange="onTypeChange()">
+    <option value="all">All types</option>
+  </select>
   <div class="toolbar-sep"></div>
   <input id="keyword-input" type="text" placeholder="Search by name / title" autocomplete="off" />
   <button id="search-btn" onclick="doSearch(1)">Search</button>
@@ -248,36 +328,122 @@
   <div id="results"></div>
 </div>
 
-<script>
-  const keywordInput = document.getElementById('keyword-input');
-  const filterInput  = document.getElementById('filter-input');
-  const searchBtn    = document.getElementById('search-btn');
-  const spinner      = document.getElementById('spinner');
-  const errorBanner  = document.getElementById('error-banner');
-  const resultsDiv   = document.getElementById('results');
+<div class="modal-overlay" id="detail-modal" onclick="onOverlayClick(event)">
+  <div class="modal-box">
+    <div class="modal-header">
+      <div class="modal-title" id="modal-title"></div>
+      <button class="modal-close" onclick="closeDetails()" title="Close">&#x2715;</button>
+    </div>
+    <div id="modal-body"></div>
+  </div>
+</div>
 
-  let currentPage = 1;
-  let currentTotal = null;
-  let currentSource = 'service';
+<script>
+  const keywordInput    = document.getElementById('keyword-input');
+  const filterInput     = document.getElementById('filter-input');
+  const searchBtn       = document.getElementById('search-btn');
+  const spinner         = document.getElementById('spinner');
+  const errorBanner     = document.getElementById('error-banner');
+  const resultsDiv      = document.getElementById('results');
+  const endpointSelect  = document.getElementById('endpoint-select');
+  const typeSelect      = document.getElementById('type-select');
+
+  let currentEndpoint   = '';
+  let currentEntityType = 'all';
+  let currentPage       = 1;
+  let currentTotal      = null;
+  let currentRecords    = [];
   const PAGE_SIZE = 20;
 
-  const SOURCE_LABELS = { service: 'Service', cessda: 'CESSDA', organisation: 'Organisation', venue: 'Venue' };
-  const SOURCE_PLACEHOLDERS = {
-    service:      'Search by name, e.g. translation',
-    cessda:       'Search by title, e.g. labour market',
-    organisation: 'Search by name, e.g. DARIAH',
-    venue:        'Search by name, e.g. Marketplace',
-  };
+  // Endpoint name → entity_types list, populated by loadEndpoints().
+  let endpointMeta = {};
 
   keywordInput.addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(1); });
   filterInput.addEventListener('keydown',  e => { if (e.key === 'Enter') doSearch(1); });
 
-  function setSource(src) {
-    currentSource = src;
-    document.querySelectorAll('.source-btn').forEach(b => b.classList.remove('active'));
-    document.getElementById('btn-' + src).classList.add('active');
-    keywordInput.placeholder = SOURCE_PLACEHOLDERS[src] || 'Search…';
-    // Clear results and re-run if there's already a query
+  const ENDPOINT_LABELS = {
+    'cessda':            'CESSDA',
+    'clarin-skg':        'CLARIN SKG',
+    'skg-if-service-api':'Service API',
+    'teslaRIS':          'TeslaRIS',
+    'openaire-beta':     'OpenAIRE (Beta)',
+  };
+
+  function formatEndpointLabel(name) {
+    return ENDPOINT_LABELS[name] || name.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+  }
+
+  function formatTypeLabel(etype) {
+    const labels = {
+      products: 'Products', services: 'Services', organisations: 'Organisations',
+      persons: 'Persons', venues: 'Venues', topics: 'Topics',
+      grants: 'Grants', datasources: 'Data Sources',
+    };
+    return labels[etype] || (etype.charAt(0).toUpperCase() + etype.slice(1));
+  }
+
+  async function loadEndpoints() {
+    try {
+      const resp = await fetch('/api/endpoints');
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const endpoints = await resp.json();
+
+      endpointSelect.innerHTML = '';
+      endpointMeta = {};
+
+      if (!endpoints.length) {
+        endpointSelect.innerHTML = '<option value="">No endpoints configured</option>';
+        return;
+      }
+
+      endpoints.forEach(ep => {
+        endpointMeta[ep.name] = { entity_types: ep.entity_types, requires_filter: ep.requires_filter };
+        const opt = document.createElement('option');
+        opt.value = ep.name;
+        opt.textContent = formatEndpointLabel(ep.name);
+        endpointSelect.appendChild(opt);
+      });
+
+      currentEndpoint = endpoints[0].name;
+      endpointSelect.value = currentEndpoint;
+      updateTypeSelect(endpoints[0].entity_types || []);
+    } catch (e) {
+      endpointSelect.innerHTML = '<option value="">Error loading endpoints</option>';
+      console.error('Failed to load endpoints:', e);
+    }
+  }
+
+  function updateTypeSelect(entityTypes) {
+    const prev = typeSelect.value;
+    typeSelect.innerHTML = '<option value="all">All types</option>';
+    (entityTypes || []).forEach(etype => {
+      const opt = document.createElement('option');
+      opt.value = etype;
+      opt.textContent = formatTypeLabel(etype);
+      typeSelect.appendChild(opt);
+    });
+    // Restore previous selection if still valid.
+    if (prev && (prev === 'all' || (entityTypes || []).includes(prev))) {
+      typeSelect.value = prev;
+    } else {
+      typeSelect.value = 'all';
+    }
+    currentEntityType = typeSelect.value;
+  }
+
+  function onEndpointChange() {
+    currentEndpoint = endpointSelect.value;
+    const meta = endpointMeta[currentEndpoint] || {};
+    updateTypeSelect(meta.entity_types || []);
+    if (keywordInput.value.trim() || filterInput.value.trim()) {
+      doSearch(1);
+    } else if (meta.requires_filter) {
+      showFilterHint();
+    }
+  }
+
+  function onTypeChange() {
+    currentEntityType = typeSelect.value;
     if (keywordInput.value.trim() || filterInput.value.trim()) doSearch(1);
   }
 
@@ -285,11 +451,28 @@
     document.getElementById('filter-row').classList.toggle('open');
   }
 
+  function showFilterHint() {
+    errorBanner.classList.remove('active');
+    resultsDiv.classList.remove('active');
+    resultsDiv.innerHTML = '';
+    spinner.classList.remove('active');
+    const epLabel = formatEndpointLabel(currentEndpoint);
+    resultsDiv.innerHTML = `<p style="color:var(--gray);padding:20px 0">
+      <strong>${esc(epLabel)}</strong> requires a keyword or filter — enter a search term above.
+    </p>`;
+    resultsDiv.classList.add('active');
+  }
+
   async function doSearch(page) {
     const keyword = keywordInput.value.trim();
     const filter  = filterInput.value.trim();
 
-    // Require at least one of keyword or filter, or allow empty (browse all).
+    const meta = endpointMeta[currentEndpoint] || {};
+    if (meta.requires_filter && !keyword && !filter) {
+      showFilterHint();
+      return;
+    }
+
     currentPage = page;
 
     searchBtn.disabled = true;
@@ -299,9 +482,14 @@
     resultsDiv.innerHTML = '';
 
     try {
-      const params = new URLSearchParams({ source: currentSource, page, page_size: PAGE_SIZE });
-      if (filter)        params.set('filter', filter);
-      else if (keyword)  params.set('keyword', keyword);
+      const params = new URLSearchParams({
+        endpoint:    currentEndpoint,
+        entity_type: currentEntityType,
+        page,
+        page_size:   PAGE_SIZE,
+      });
+      if (filter)       params.set('filter', filter);
+      else if (keyword) params.set('keyword', keyword);
 
       const resp = await fetch(`/api/query?${params}`);
       const text = await resp.text();
@@ -323,18 +511,29 @@
   }
 
   function render(data) {
-    const { results, total, page, page_size, source } = data;
+    const { results, total, page, page_size, source, entity_type, query_url } = data;
 
     let html = '';
 
-    // Results meta
-    const srcLabel = SOURCE_LABELS[source] || source;
+    const epLabel   = formatEndpointLabel(source || '');
+    const typeLabel = entity_type ? formatTypeLabel(entity_type) : '';
+
     if (total != null) {
       const from = (page - 1) * page_size + 1;
       const to   = Math.min(page * page_size, total);
-      html += `<div class="results-meta"><span class="source-tag source-tag-${esc(source)}">${esc(srcLabel)}</span> Showing <strong>${from}–${to}</strong> of <strong>${total.toLocaleString()}</strong> records</div>`;
+      html += `<div class="results-meta">`;
+      html += `<span class="source-tag source-tag-ep">${esc(epLabel)}</span>`;
+      if (typeLabel) html += `<span class="source-tag source-tag-type">${esc(typeLabel)}</span>`;
+      html += ` Showing <strong>${from}–${to}</strong> of <strong>${total.toLocaleString()}</strong> records</div>`;
     } else {
-      html += `<div class="results-meta"><span class="source-tag source-tag-${esc(source)}">${esc(srcLabel)}</span> <strong>${results.length}</strong> record${results.length !== 1 ? 's' : ''} returned</div>`;
+      html += `<div class="results-meta">`;
+      html += `<span class="source-tag source-tag-ep">${esc(epLabel)}</span>`;
+      if (typeLabel) html += `<span class="source-tag source-tag-type">${esc(typeLabel)}</span>`;
+      html += ` <strong>${results.length}</strong> record${results.length !== 1 ? 's' : ''} returned</div>`;
+    }
+
+    if (query_url) {
+      html += `<div class="api-call">GET <a href="${esc(query_url)}" target="_blank">${esc(query_url)}</a></div>`;
     }
 
     if (!results.length) {
@@ -344,9 +543,10 @@
       return;
     }
 
+    currentRecords = results;
     html += '<div class="record-list">';
-    for (const r of results) {
-      html += renderRecord(r);
+    for (let i = 0; i < results.length; i++) {
+      html += renderRecord(results[i], i);
     }
     html += '</div>';
 
@@ -364,10 +564,35 @@
     resultsDiv.classList.add('active');
   }
 
-  function renderRecord(r) {
+  function publicLocalId(localId) {
+    // Accept a local_identifier as an enrichment PID only when it is a real public HTTPS URI
+    // (not a localhost URL, not a bare string, not an HTTP-only dev server address).
+    if (!localId) return null;
+    if (!/^https:\/\//i.test(localId)) return null;
+    if (/localhost|127\.0\.0\.1/i.test(localId)) return null;
+    return localId;
+  }
+
+  function bestEnrichHref(r) {
+    // Prefer stable Tier-1 PIDs; fall back to a public local_identifier when one is available.
+    const pid = primaryRor(r.identifiers) || primaryDoi(r.identifiers) || primaryHandle(r.identifiers)
+              || publicLocalId(r.source_local_id);
+    if (!pid) return null;
+    const params = new URLSearchParams({ pid });
+    if (currentEndpoint) params.set('endpoint', currentEndpoint);
+    if (r.type)          params.set('entity_type', r.type);
+    return `index.html?${params}`;
+  }
+
+  function hasAnyIdentifier(r) {
+    // True when the record has at least one identifier value (even if scheme is null/unknown).
+    if (r.source_local_id) return true;
+    return Array.isArray(r.identifiers) && r.identifiers.some(i => i.value);
+  }
+
+  function renderRecord(r, idx) {
     const title  = r.title || r.id || '(no title)';
-    const enrichPid = primaryRor(r.identifiers) || primaryDoi(r.identifiers) || primaryHandle(r.identifiers) || '';
-    const enrichHref = enrichPid ? `index.html?pid=${encodeURIComponent(enrichPid)}` : null;
+    const enrichHref = bestEnrichHref(r);
 
     let html = '<div class="record-card">';
     html += '<div class="record-body">';
@@ -379,9 +604,12 @@
       html += `<div class="record-title">${esc(title)}</div>`;
     }
 
-    // Type + access + date
+    // Type + subtype badges + access + date
     html += '<div class="record-meta">';
-    if (r.type) html += `<span class="badge ${typeBadge(r.type)}">${esc(r.type)}</span>`;
+    if (r.type) html += `<span class="badge ${typeBadge(r.type)}">${esc(typeLabel(r.type))}</span>`;
+    (r.types || []).forEach(t => {
+      html += `<span class="badge badge-type">${esc(t.replace(/_/g,' '))}</span>`;
+    });
     if (r.access) {
       const t = r.access.type || '';
       const isOpen = /open/i.test(t);
@@ -438,10 +666,14 @@
 
     html += '</div>'; // end record-body
 
-    // Enrich button only for records with a DOI
+    html += `<div style="display:flex;flex-direction:column;gap:6px;align-self:flex-start;margin-top:2px">`;
+    html += `<button class="details-btn" onclick="openDetails(${idx})">Details</button>`;
     if (enrichHref) {
       html += `<a class="enrich-btn" href="${esc(enrichHref)}">Enrich &rarr;</a>`;
+    } else if (hasAnyIdentifier(r)) {
+      html += `<span class="unsuitable-pid" title="Identifier scheme not supported for enrichment">no suitable PID</span>`;
     }
+    html += `</div>`;
 
     html += '</div>'; // end record-card
     return html;
@@ -471,7 +703,6 @@
 
   function primaryHandle(identifiers) {
     if (!Array.isArray(identifiers)) return null;
-    // Accept handle / hdl / urn:handle / urn:hdl scheme names.
     const e = identifiers.find(i => /^(handle|hdl|urn:handle|urn:hdl)$/i.test(i.scheme || ''));
     return e ? e.value : null;
   }
@@ -487,10 +718,78 @@
     return map[(type || '').toLowerCase()] || 'badge-type';
   }
 
+  function typeLabel(type) {
+    const map = { organisation: 'org', publication: 'pub', datasource: 'datasrc' };
+    return map[(type || '').toLowerCase()] || (type || 'unknown');
+  }
+
+  function openDetails(idx) {
+    const r = currentRecords[idx];
+    if (!r) return;
+    document.getElementById('modal-title').textContent = r.title || r.id || '(no title)';
+    document.getElementById('modal-body').innerHTML = renderDetailTable(r.raw || {});
+    document.getElementById('detail-modal').classList.add('active');
+    document.body.style.overflow = 'hidden';
+  }
+
+  function closeDetails() {
+    document.getElementById('detail-modal').classList.remove('active');
+    document.body.style.overflow = '';
+  }
+
+  function onOverlayClick(e) {
+    if (e.target === document.getElementById('detail-modal')) closeDetails();
+  }
+
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDetails(); });
+
+  function renderDetailTable(raw) {
+    let html = '<table class="detail-table">';
+    for (const [key, val] of Object.entries(raw)) {
+      html += `<tr><td>${esc(key)}</td><td>${renderValue(val)}</td></tr>`;
+    }
+    html += '</table>';
+    return html;
+  }
+
+  function renderValue(val) {
+    if (val === null || val === undefined) {
+      return '<span style="color:var(--gray)">—</span>';
+    }
+    if (typeof val === 'boolean') {
+      return `<span style="color:var(--blue);font-weight:600">${val}</span>`;
+    }
+    if (typeof val === 'number') {
+      return String(val);
+    }
+    if (typeof val === 'string') {
+      if (/^https?:\/\//.test(val)) {
+        return `<a href="${esc(val)}" target="_blank" style="color:var(--blue);word-break:break-all">${esc(val)}</a>`;
+      }
+      return esc(val);
+    }
+    if (Array.isArray(val)) {
+      if (val.length === 0) return '<span style="color:var(--gray)">[ ]</span>';
+      // Array of scalars → chips
+      if (val.every(v => v === null || typeof v !== 'object')) {
+        return val.map(v => `<span class="chip">${esc(String(v ?? ''))}</span>`).join(' ');
+      }
+      // Array of objects → compact JSON
+      return `<div class="detail-json">${esc(JSON.stringify(val, null, 2))}</div>`;
+    }
+    if (typeof val === 'object') {
+      return `<div class="detail-json">${esc(JSON.stringify(val, null, 2))}</div>`;
+    }
+    return esc(String(val));
+  }
+
   function esc(s) {
     if (s == null) return '';
     return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   }
+
+  // Initialise: load endpoints then auto-browse the first one.
+  loadEndpoints().then(() => doSearch(1));
 </script>
 </body>
 </html>

@@ -15,7 +15,9 @@ class SortOption(str, Enum):
 
 class ObjectListItem(BaseModel):
     id: int
+    object_type: str | None
     title: str | None
+    website: str | None = None
     publication_date: str | None
     creators: list | None
     pids: list

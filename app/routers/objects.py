@@ -18,6 +18,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+# Product types grouped for the "Products" filter shorthand.
+_PRODUCT_TYPES = ("dataset", "publication", "software")
+
 from app.database import get_session
 from app.models.digital_object import DigitalObject
 from app.models.relationship import Relationship
@@ -34,12 +37,20 @@ async def list_objects(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=_MAX_PAGE_SIZE),
     sort: SortOption = Query(default=SortOption.enrichment_time),
+    object_type: str | None = Query(
+        default=None,
+        description=(
+            "Filter by entity type. Use 'product' for all ResearchProduct subtypes "
+            "(dataset/publication/software), or an exact type name: organisation, "
+            "service, person, venue, topic, grant, datasource."
+        ),
+    ),
     session: AsyncSession = Depends(get_session),
 ) -> ObjectListResponse:
-    """Return a paginated list of source digital objects.
+    """Return a paginated list of digital objects.
 
-    Only objects with `origin = 'source_endpoint'` are included (i.e. objects
-    that were directly submitted for enrichment, not discovered as related works).
+    Returns all stored objects regardless of origin.  Use `object_type` to narrow
+    to a specific entity type.  `origin` is retained for provenance only.
 
     The `openaire_relation_count` field counts relationships where `provenance =
     'scholexplorer'`.  The `related_citation_sum` field sums the `citation_count`
@@ -68,14 +79,26 @@ async def list_objects(
         .scalar_subquery()
     )
 
+    # Build type filter.  "product" expands to all ResearchProduct subtypes.
+    # No origin constraint — browse shows all stored objects; origin is provenance only.
+    if object_type:
+        types = list(_PRODUCT_TYPES) if object_type == "product" else [object_type]
+        type_filter = DigitalObject.object_type.in_(types)
+    else:
+        type_filter = None
+
+    def _apply_filters(q):
+        if type_filter is not None:
+            q = q.where(type_filter)
+        return q
+
     # Base query with computed columns.
-    base_q = (
+    base_q = _apply_filters(
         select(
             DigitalObject,
             rel_count_sq.label("openaire_relation_count"),
             rel_cite_sq.label("related_citation_sum"),
         )
-        .where(DigitalObject.origin == "source_endpoint")
     )
 
     # Apply sort.
@@ -90,9 +113,9 @@ async def list_objects(
 
     # Total count (without pagination).
     total = await session.scalar(
-        select(func.count())
-        .select_from(DigitalObject)
-        .where(DigitalObject.origin == "source_endpoint")
+        _apply_filters(
+            select(func.count()).select_from(DigitalObject)
+        )
     ) or 0
 
     # Paginated rows.
@@ -102,10 +125,13 @@ async def list_objects(
     items = []
     for row in rows:
         obj: DigitalObject = row[0]
+        qe = (obj.raw_responses or {}).get("query_endpoint") or {}
         items.append(
             ObjectListItem(
                 id=obj.id,
+                object_type=obj.object_type,
                 title=obj.title,
+                website=qe.get("website"),
                 publication_date=obj.publication_date,
                 creators=obj.creators,
                 pids=obj.pids,

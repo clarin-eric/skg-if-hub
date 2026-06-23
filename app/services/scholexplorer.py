@@ -267,13 +267,18 @@ class ScholexplorerClient:
                 result.append({"name": c})
         return result or None
 
-    def _map_type(self, raw_type: str) -> str:
-        """Map Scholix object type to our internal OBJECT_TYPES vocabulary."""
+    def _map_type(self, raw_type: str) -> str | None:
+        """Map Scholix object type to our internal OBJECT_TYPES vocabulary.
+
+        Returns None for unrecognised or missing types so the DB stores NULL
+        (displayed as "unknown") rather than the SKG-IF "other" product type,
+        which should only appear when the source explicitly says so.
+        """
         mapping = {
             "publication": "publication",
-            "literature": "publication",   # Scholix uses "literature" for papers
-            "dataset": "dataset",
-            "software": "software",
-            "other": "other",
+            "literature":  "publication",   # Scholix uses "literature" for papers
+            "dataset":     "dataset",
+            "software":    "software",
+            "other":       "other",         # explicit SKG-IF "other" product type
         }
-        return mapping.get(raw_type.lower(), "other")
+        return mapping.get(raw_type.lower()) if raw_type else None

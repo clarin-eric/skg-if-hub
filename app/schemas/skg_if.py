@@ -36,6 +36,20 @@ from app.models.relationship import Relationship
 SKG_IF_CONTEXT = "https://w3id.org/skg-if/context/skg-if.json"
 SKG_IF_PRODUCT_TYPE = "ResearchProduct"
 
+_OBJECT_TYPE_TO_AT_TYPE = {
+    "dataset":      "ResearchProduct",
+    "publication":  "ResearchProduct",
+    "software":     "ResearchProduct",
+    "other":        "ResearchProduct",
+    "organisation": "Agent",
+    "person":       "Agent",
+    "service":      "Service",
+    "venue":        "Venue",
+    "topic":        "Topic",
+    "grant":        "Grant",
+    "datasource":   "DataSource",
+}
+
 
 def build_json_ld(
     source: DigitalObject,
@@ -73,9 +87,15 @@ def build_json_ld(
 
     graph.append(source_node)
 
-    # Add each related object as a standalone node in the graph.
+    # Add each related object as a standalone node in the graph, deduplicating by @id.
+    # The same DigitalObject can appear in multiple relationship rows (e.g. an org that is
+    # both HasHostingOrganisation and HasOrganisation) — emit one node per unique @id.
+    seen_ids: set[str] = set()
     for obj, _ in related:
-        graph.append(_build_research_product(obj))
+        node = _build_research_product(obj)
+        if node["@id"] not in seen_ids:
+            graph.append(node)
+            seen_ids.add(node["@id"])
 
     return {
         "@context": SKG_IF_CONTEXT,
@@ -91,8 +111,9 @@ def _build_research_product(obj: DigitalObject) -> dict:
     A `_mess` block is appended with provenance metadata so consumers can trace
     which API contributed each field value.
     """
+    at_type = _OBJECT_TYPE_TO_AT_TYPE.get(obj.object_type or "", SKG_IF_PRODUCT_TYPE)
     node: dict = {
-        "@type": SKG_IF_PRODUCT_TYPE,
+        "@type": at_type,
         "@id": _primary_pid_uri(obj),
         "identifiers": [_pid_to_identifier(p) for p in (obj.pids or [])],
         "type": obj.object_type,
@@ -161,6 +182,14 @@ def _build_mess_provenance(obj: DigitalObject) -> dict:
         "origin": obj.origin,
         "data_sources": data_sources,
     }
+    if raw.get("_source_endpoint_name"):
+        provenance["source_endpoint_name"] = raw["_source_endpoint_name"]
+    if raw.get("_query_endpoint_name"):
+        provenance["query_endpoint_name"] = raw["_query_endpoint_name"]
+
+    clashes = raw.get("_clashes")
+    if clashes:
+        provenance["clashes"] = clashes
 
     if obj.publication_date:
         provenance["publication_date"] = obj.publication_date
@@ -236,12 +265,27 @@ def _pid_to_identifier(pid: dict) -> dict:
 def _primary_pid_uri(obj: DigitalObject) -> str:
     """Derive the canonical URI for a DigitalObject's primary identifier.
 
-    Priority: DOI (becomes `https://doi.org/...`) > first other PID > fallback ID.
+    Priority: DOI > ROR/ORCID (already full IRIs) > local_identifier (use value directly
+    if it is already an IRI) > first other PID > fallback ID.
     """
-    for pid in obj.pids or []:
+    pids = obj.pids or []
+    for pid in pids:
         if pid.get("type") == "doi":
             return f"https://doi.org/{pid['value']}"
-    for pid in obj.pids or []:
+    for pid in pids:
+        if pid.get("type") == "ror":
+            val = pid["value"]
+            return val if val.startswith("http") else f"https://ror.org/{val}"
+    for pid in pids:
+        if pid.get("type") == "orcid":
+            val = pid["value"]
+            return val if val.startswith("http") else f"https://orcid.org/{val}"
+    for pid in pids:
+        if pid.get("type") == "local_identifier":
+            val = pid.get("value", "")
+            if val.startswith("http"):
+                return val  # already a valid IRI — use as-is
+    for pid in pids:
         return f"urn:{pid.get('type', 'unknown')}:{pid.get('value', '')}"
     # Last resort: stable internal URI using the DB primary key.
     return f"urn:mess:id:{obj.id}"

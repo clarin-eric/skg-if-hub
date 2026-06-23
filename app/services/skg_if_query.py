@@ -58,6 +58,33 @@ ENTITY_TYPE_FILTER_KEYS: dict[str, str] = {
 }
 
 
+_DEFAULT_PID_FILTER = "filter=identifiers.id:{pid}"
+
+# Maps plural entity-type category → SKGIFEndpoint field name.
+CLIENT_FIELD_MAP: dict[str, str] = {
+    "products":      "products_client",
+    "services":      "services_client",
+    "organisations": "org_client",
+    "persons":       "person_client",
+    "venues":        "venue_client",
+    "topics":        "topic_client",
+    "grants":        "grant_client",
+    "datasources":   "datasource_client",
+}
+
+# Maps singular SKG-IF entity type names to plural category (for client field lookup).
+SINGULAR_TYPE_TO_CATEGORY: dict[str, str] = {
+    "dataset": "products", "publication": "products", "software": "products", "other": "products",
+    "service": "services",
+    "organisation": "organisations",
+    "person": "persons",
+    "venue": "venues",
+    "topic": "topics",
+    "grant": "grants",
+    "datasource": "datasources",
+}
+
+
 @dataclass
 class SKGIFEndpoint:
     """A configured SKG-IF-compliant API instance.
@@ -69,9 +96,20 @@ class SKGIFEndpoint:
 
     Multiple endpoints may be configured (``MESS_ENDPOINTS``); the hub queries all
     of them for each entity type and deduplicates results by stable PID.
+
+    ``is_source`` marks the endpoint used as the primary enrichment source (the one
+    whose ``products_client`` is used for PID-based lookup in the enrichment pipeline).
+    ``pid_filter`` is the query-string template for that lookup (``{pid}`` is substituted).
     """
 
     name: str
+    is_source: bool = False
+    requires_filter: bool = False  # endpoint returns 500 without a filter= param (e.g. OpenAIRE)
+    pid_filter: str = _DEFAULT_PID_FILTER
+    # Maps PID type → plural entity category for Step 2.5 fallback lookups.
+    # e.g. {"handle": "services", "doi": "services", "ror": "organisations", "orcid": "persons"}
+    # Empty = no PID-based fallback lookup for this endpoint.
+    indexed_pids: dict[str, str] = field(default_factory=dict)
     products_client:    "SKGIFQueryClient | None" = field(default=None)
     services_client:    "SKGIFQueryClient | None" = field(default=None)
     org_client:         "SKGIFQueryClient | None" = field(default=None)
@@ -99,10 +137,14 @@ class SKGIFQueryClient:
         client: httpx.AsyncClient,
         endpoint_url: str,
         keyword_filter_key: str = "cf.search.name",
+        pid_filter: str = _DEFAULT_PID_FILTER,
+        page_size_param: str = "page_size",
     ) -> None:
         self._client = client
         self._endpoint_url = endpoint_url
         self._keyword_filter_key = keyword_filter_key
+        self._pid_filter = pid_filter
+        self._page_size_param = page_size_param
 
     async def search(
         self,
@@ -130,7 +172,7 @@ class SKGIFQueryClient:
         """
         params: dict[str, str | int | bool] = {
             "page": page,
-            "page_size": page_size,
+            self._page_size_param: page_size,
         }
         if embedding:
             params["embedding"] = "true"
@@ -168,6 +210,7 @@ class SKGIFQueryClient:
             "total": total,
             "page": page,
             "page_size": page_size,
+            "query_url": str(response.request.url),
         }
 
     async def lookup_by_identifier(self, scheme: str, value: str) -> dict | None:
@@ -215,6 +258,85 @@ class SKGIFQueryClient:
                 break
             page += 1
         return None
+
+    async def fetch_by_pid(self, pid: str, pid_type: str = "unknown") -> dict | None:
+        """Fetch the first product node matching a PID from this endpoint.
+
+        Substitutes ``{pid}`` in the configured ``pid_filter`` template.  For DOI PIDs
+        the value is expanded to a full ``https://doi.org/`` URI because many endpoints
+        store DOI identifiers in full URL form.
+
+        Returns the first ``@graph`` node, or ``None`` if the endpoint returns nothing.
+        """
+        filter_pid = f"https://doi.org/{pid}" if pid_type == "doi" else pid
+        filter_param = self._pid_filter.replace("{pid}", filter_pid)
+        url = f"{self._endpoint_url}?{filter_param}"
+
+        logger.info("Querying source endpoint by PID", extra={"url": url, "pid": pid})
+
+        response = await request_with_backoff(lambda u=url: self._client.get(u))
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+
+        graph = response.json().get("@graph", [])
+        return graph[0] if graph else None
+
+    @staticmethod
+    def parse_product(product: dict) -> dict:
+        """Extract normalised fields from a SKG-IF entity node.
+
+        Handles both research-product nodes (titles dict + type field) and
+        service/agent nodes (flat name string + entity_type field).
+        Normalises PID schemes to lowercase and strips DOI URL prefixes so values stored
+        from different sources (CESSDA, Scholexplorer, OpenAIRE) deduplicate correctly.
+        """
+        identifiers = product.get("identifiers", [])
+        pids = []
+        for ident in identifiers:
+            value = ident.get("value", "")
+            if not value:
+                continue
+            pid_type = ident.get("scheme", "unknown").lower()
+            if pid_type == "doi":
+                for prefix in ("https://doi.org/", "http://doi.org/"):
+                    if value.startswith(prefix):
+                        value = value[len(prefix):]
+                        break
+            pids.append({"type": pid_type, "value": value})
+
+        # Services/agents use a flat "name" field; products use a "titles" dict.
+        title: str | None = product.get("name") or product.get("title")
+        titles_raw = product.get("titles", {})
+        if title is None and isinstance(titles_raw, dict):
+            for lang in ("en", "eng"):
+                if titles_raw.get(lang):
+                    vals = titles_raw[lang]
+                    title = vals[0] if isinstance(vals, list) else vals
+                    break
+            if title is None:
+                for vals in titles_raw.values():
+                    title = vals[0] if isinstance(vals, list) else vals
+                    break
+
+        # ext-srv nodes carry "entity_type"; products carry "type".
+        object_type = product.get("type") or product.get("entity_type", "dataset")
+
+        return {
+            "pids": pids,
+            "object_type": object_type,
+            "title": title,
+            "titles": titles_raw if isinstance(titles_raw, dict) else None,
+            "creators": product.get("contributors"),
+            "keywords": product.get("keywords") or product.get("srv_keywords"),
+            "topics": product.get("topics"),
+            "access": product.get("access"),
+            "methods": product.get("methods"),
+            "source_local_id": product.get("localIdentifier") or product.get("local_identifier"),
+            "publication_date": product.get("dateIssued") or product.get("publicationDate"),
+            "origin": "source_endpoint",
+            "raw_responses": {"source_endpoint": product},
+        }
 
     async def lookup_by_bare_id(self, bare_id: str) -> dict | None:
         """Find a record by a bare identifier value using the suffix-match filter.

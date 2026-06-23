@@ -55,10 +55,32 @@ from app.services.openaire import OpenAIREClient
 from app.services.openalex import OpenAlexClient
 from app.services.pid_validator import pid_to_json, validate_and_normalise
 from app.services.scholexplorer import ScholexplorerClient
-from app.services.skg_if_query import SKGIFEndpoint, SKGIFQueryClient
-from app.services.source_endpoint import SourceEndpointClient
+from app.services.skg_if_query import (
+    CLIENT_FIELD_MAP,
+    SINGULAR_TYPE_TO_CATEGORY,
+    SKGIFEndpoint,
+    SKGIFQueryClient,
+)
 
 logger = logging.getLogger(__name__)
+
+# Maps plural entity category → singular object_type stored in DigitalObject.
+_CATEGORY_TO_OBJECT_TYPE: dict[str, str] = {
+    "services":      "service",
+    "organisations": "organisation",
+    "persons":       "person",
+    "venues":        "venue",
+    "products":      "dataset",
+    "topics":        "topic",
+    "grants":        "grant",
+    "datasources":   "datasource",
+}
+
+# Full-URL prefix for PID types that are stored as resolver URLs in SKG-IF identifiers.
+_PID_URL_PREFIX: dict[str, str] = {
+    "ror":   "https://ror.org/",
+    "orcid": "https://orcid.org/",
+}
 
 
 async def lookup_by_pid(session: AsyncSession, pid_type: str, pid_value: str) -> DigitalObject | None:
@@ -153,7 +175,13 @@ async def upsert_digital_object(session: AsyncSession, fields: dict) -> DigitalO
             "source_local_id", "publication_date", "citation_count", "fwci",
         ):
             val = fields.get(col)
-            if val is not None:
+            if val is None:
+                continue
+            if col == "object_type":
+                # Never downgrade to a vaguer type: specific > "other" > None.
+                if _type_quality(val) > _type_quality(existing.object_type):
+                    update_fields[col] = val
+            else:
                 update_fields[col] = val
 
         await session.execute(
@@ -169,7 +197,7 @@ async def upsert_digital_object(session: AsyncSession, fields: dict) -> DigitalO
     obj = DigitalObject(
         pids=incoming_pids,
         external_ids=fields.get("external_ids", []),
-        object_type=fields.get("object_type") or "other",
+        object_type=fields.get("object_type") or "unknown",
         title=fields.get("title"),
         titles=fields.get("titles"),
         creators=fields.get("creators"),
@@ -230,12 +258,14 @@ async def upsert_relationship(
 async def run_enrichment(
     pid: str,
     session: AsyncSession,
-    source_client: SourceEndpointClient,
+    source_endpoint: SKGIFEndpoint | None,
     scholexplorer_client: ScholexplorerClient,
     openaire_client: OpenAIREClient,
     openalex_client: OpenAlexClient,
     endpoints: list[SKGIFEndpoint] | None = None,
     force: bool = False,
+    endpoint_name: str | None = None,
+    entity_type: str | None = None,
 ) -> tuple[DigitalObject, list[tuple[DigitalObject, Relationship]], bool]:
     """Run the full enrichment pipeline for a PID.
 
@@ -243,12 +273,17 @@ async def run_enrichment(
     All DB writes happen inside a single `session.begin()` transaction.
 
     Args:
-        pid:                   Normalised PID value (already validated by caller).
+        pid:                   Normalised PID value (already validated by caller),
+                               or a local_identifier URI when endpoint_name is given.
         session:               SQLAlchemy async session (provided by FastAPI dependency).
-        source_client:         SKG-IF source endpoint client.
+        source_endpoint:       SKGIFEndpoint marked is_source=True; its products_client
+                               is used for PID-based lookup.  May be None (stub mode).
         scholexplorer_client:  Scholexplorer v3 client.
         openaire_client:       OpenAIRE Graph API client.
         openalex_client:       OpenAlex client.
+        endpoint_name:         Named endpoint to use for Step 2 fetch (bypasses source_endpoint).
+        entity_type:           Singular entity type hint, e.g. "service", "organisation".
+                               Used to select the right client on the named endpoint.
 
     Returns:
         Tuple of:
@@ -256,7 +291,14 @@ async def run_enrichment(
           - related:     List of (DigitalObject, Relationship) pairs for related objects.
           - was_cached:  True if the result was served from the PostgreSQL cache.
     """
-    pid_type, pid_value = validate_and_normalise(pid)
+    # When endpoint_name is given, local_identifier values are allowed (bypasses strict validation).
+    if endpoint_name:
+        try:
+            pid_type, pid_value = validate_and_normalise(pid)
+        except ValueError:
+            pid_type, pid_value = "local_identifier", pid
+    else:
+        pid_type, pid_value = validate_and_normalise(pid)
 
     async with session.begin():
         # -- Step 1: Cache check --------------------------------------------------
@@ -268,51 +310,94 @@ async def run_enrichment(
 
         # -- Step 2: Fetch from source endpoint -----------------------------------
         if source_obj is None:
-            product_data = await source_client.fetch_by_pid(pid_value, pid_type=pid_type)
-            if product_data:
-                fields = source_client.parse_product(product_data)
-                # Ensure the queried PID is in the stored pids array even if the
-                # source endpoint identifies it differently (e.g. uppercase "DOI").
-                pid_entry = pid_to_json(pid_type, pid_value)
-                if pid_entry not in fields["pids"]:
-                    fields["pids"].append(pid_entry)
+            if endpoint_name:
+                # Explicit endpoint named: find it and use the client for the given entity type.
+                named_ep = next((e for e in (endpoints or []) if e.name == endpoint_name), None)
+                category = SINGULAR_TYPE_TO_CATEGORY.get(entity_type or "", "products")
+                field = CLIENT_FIELD_MAP.get(category, "products_client")
+                src_client = getattr(named_ep, field, None) if named_ep else None
+
+                if src_client:
+                    if pid_type == "local_identifier":
+                        node = await src_client.lookup_by_local_identifier(pid_value)
+                    else:
+                        node = await src_client.fetch_by_pid(pid_value, pid_type=pid_type)
+                else:
+                    node = None
+
+                if node:
+                    fields = src_client.parse_product(node)
+                    pid_entry = pid_to_json(pid_type, pid_value)
+                    if pid_entry not in fields["pids"]:
+                        fields["pids"].append(pid_entry)
+                else:
+                    fields = {
+                        "pids": [pid_to_json(pid_type, pid_value)],
+                        "object_type": None,
+                        "origin": "source_endpoint",
+                        "raw_responses": {},
+                    }
+                fields.setdefault("raw_responses", {})["_source_endpoint_name"] = endpoint_name
             else:
-                # Source endpoint has no record -- create a minimal stub so we can
-                # still store Scholexplorer relationships against this PID.
-                # object_type is left None; it may be filled in by OpenAIRE enrichment.
-                fields = {
-                    "pids": [pid_to_json(pid_type, pid_value)],
-                    "object_type": None,
-                    "origin": "source_endpoint",
-                    "raw_responses": {},
-                }
+                # Default path: use the configured source endpoint's products_client.
+                src_client = source_endpoint.products_client if source_endpoint else None
+                product_data = await src_client.fetch_by_pid(pid_value, pid_type=pid_type) if src_client else None
+                if product_data:
+                    fields = src_client.parse_product(product_data)
+                    pid_entry = pid_to_json(pid_type, pid_value)
+                    if pid_entry not in fields["pids"]:
+                        fields["pids"].append(pid_entry)
+                else:
+                    fields = {
+                        "pids": [pid_to_json(pid_type, pid_value)],
+                        "object_type": None,
+                        "origin": "source_endpoint",
+                        "raw_responses": {},
+                    }
+                # Store which named endpoint contributed this record.
+                if source_endpoint:
+                    fields.setdefault("raw_responses", {})["_source_endpoint_name"] = source_endpoint.name
             source_obj = await upsert_digital_object(session, fields)
 
-        # -- Step 2.5: Services/Organisations endpoint fallback -------------------
-        # The CESSDA products endpoint only knows about research datasets.  When the
-        # source endpoint returns nothing, try the appropriate Services API endpoint
-        # to backfill a name and object type:
-        #   Handle PIDs  → Services endpoint (ext-srv services)
-        #   ROR IDs      → Organisations endpoint
-        # Also runs for existing stubs that predate this step (title is still None),
-        # and on force re-enrichment to refresh the cached query_endpoint node
-        # (relevant_organisations may have been updated upstream since last enrichment).
+        # Promote origin to 'source_endpoint' when the user explicitly enriches an
+        # object that was previously stored as a related entity (e.g. origin='query_endpoint').
+        # This makes it appear in the browse window.
+        if source_obj.origin != "source_endpoint":
+            await session.execute(
+                update(DigitalObject)
+                .where(DigitalObject.id == source_obj.id)
+                .values(origin="source_endpoint")
+            )
+            await session.flush()
+            await session.refresh(source_obj)
+
+        # -- Step 2.5: PID-based fallback lookup across configured endpoints -------
+        # Each endpoint declares which PID types it indexes via `indexed_pids`
+        # (pid_type → plural entity category).  When the incoming PID type appears
+        # in an endpoint's `indexed_pids`, that endpoint's corresponding client is
+        # queried.  The lookup method is selected by PID type (not per-endpoint):
+        #   handle → lookup_by_handle (tries multiple prefix forms)
+        #   doi    → lookup_by_identifier with bare then https://doi.org/ form
+        #   ror/orcid → lookup_by_identifier with full resolver URL
+        #   other  → lookup_by_identifier with bare value
+        # First endpoint that returns a record wins; remaining endpoints are skipped.
+        # Also runs on force re-enrichment to refresh stale query_endpoint nodes.
         if source_obj.title is None or force:
-            for endpoint in (endpoints or []):
-                if pid_type == "handle" and endpoint.services_client:
-                    found = await _enrich_stub_from_query_endpoint(
-                        session, source_obj, pid_value, endpoint.services_client, object_type="service"
-                    )
-                elif pid_type == "ror" and endpoint.org_client:
-                    ror_url = f"https://ror.org/{pid_value}"
-                    found = await _enrich_stub_from_query_endpoint(
-                        session, source_obj, ror_url, endpoint.org_client, object_type="organisation",
-                        lookup_fn="identifier",
-                    )
-                else:
+            for ep in (endpoints or []):
+                category = ep.indexed_pids.get(pid_type)
+                if not category:
                     continue
+                ep_field = CLIENT_FIELD_MAP.get(category)
+                ep_client = getattr(ep, ep_field, None) if ep_field else None
+                if not ep_client:
+                    continue
+                object_type = _CATEGORY_TO_OBJECT_TYPE.get(category, category.rstrip("s"))
+                found = await _lookup_via_indexed_pid(
+                    session, source_obj, pid_value, pid_type, ep_client,
+                    object_type=object_type, endpoint_name=ep.name,
+                )
                 if found:
-                    break  # first endpoint that has the record wins
+                    break
 
         # -- Step 2.6: Resolve related organisations from Services API ------------
         # Services records include `relevant_organisations` as ROR URLs.
@@ -330,6 +415,7 @@ async def run_enrichment(
                         session, source_obj, qe,
                         org_query_client=endpoint.org_client,
                         venue_query_client=endpoint.venue_client,
+                        endpoint_name=endpoint.name,
                     )
 
         # -- Step 3: OpenAIRE enrichment of source --------------------------------
@@ -424,6 +510,44 @@ async def run_enrichment(
     return source_obj, related, False
 
 
+async def _lookup_via_indexed_pid(
+    session: AsyncSession,
+    obj: DigitalObject,
+    pid_value: str,
+    pid_type: str,
+    client: SKGIFQueryClient,
+    object_type: str,
+    endpoint_name: str,
+) -> bool:
+    """Dispatch a Step 2.5 fallback lookup to the right method for the given PID type.
+
+    Returns True if a record was found and the object was updated.
+    """
+    if pid_type == "handle":
+        return await _enrich_stub_from_query_endpoint(
+            session, obj, pid_value, client,
+            object_type=object_type, lookup_fn="handle", endpoint_name=endpoint_name,
+        )
+    if pid_type == "doi":
+        found = await _enrich_stub_from_query_endpoint(
+            session, obj, pid_value, client,
+            object_type=object_type, lookup_fn="identifier", endpoint_name=endpoint_name,
+        )
+        if not found:
+            found = await _enrich_stub_from_query_endpoint(
+                session, obj, f"https://doi.org/{pid_value}", client,
+                object_type=object_type, lookup_fn="identifier", endpoint_name=endpoint_name,
+            )
+        return found
+    # ROR, ORCID: stored as full resolver URLs in identifiers.value.
+    prefix = _PID_URL_PREFIX.get(pid_type, "")
+    lookup_value = f"{prefix}{pid_value}" if prefix else pid_value
+    return await _enrich_stub_from_query_endpoint(
+        session, obj, lookup_value, client,
+        object_type=object_type, lookup_fn="identifier", endpoint_name=endpoint_name,
+    )
+
+
 async def _enrich_stub_from_query_endpoint(
     session: AsyncSession,
     obj: DigitalObject,
@@ -431,6 +555,7 @@ async def _enrich_stub_from_query_endpoint(
     query_client: SKGIFQueryClient,
     object_type: str = "service",
     lookup_fn: str = "handle",
+    endpoint_name: str = "",
 ) -> bool:
     """Returns True if a matching record was found and the object was updated."""
     """Backfill name and object type for a stub from a Services API endpoint.
@@ -467,7 +592,11 @@ async def _enrich_stub_from_query_endpoint(
     updates: dict = {
         "title": name,
         "object_type": object_type,
-        "raw_responses": {**(obj.raw_responses or {}), "query_endpoint": node},
+        "raw_responses": {
+            **(obj.raw_responses or {}),
+            "query_endpoint": node,
+            **( {"_query_endpoint_name": endpoint_name} if endpoint_name else {} ),
+        },
     }
 
     # Extract structured fields so they appear in the API response and DB index.
@@ -496,6 +625,7 @@ async def _resolve_service_entity_links(
     qe_node: dict,
     org_query_client: SKGIFQueryClient | None = None,
     venue_query_client: SKGIFQueryClient | None = None,
+    endpoint_name: str = "",
 ) -> None:
     """Resolve all organisation and venue links from a Services API node.
 
@@ -523,11 +653,13 @@ async def _resolve_service_entity_links(
     ):
         for ref in (qe_node.get(field) or []):
             await _resolve_org_ref(session, source_obj, ref, rel_type,
-                                   org_query_client=org_query_client)
+                                   org_query_client=org_query_client,
+                                   endpoint_name=endpoint_name)
 
     if venue_query_client:
         for ref in (qe_node.get("srv_venues") or []):
-            await _resolve_venue_ref(session, source_obj, ref, venue_query_client)
+            await _resolve_venue_ref(session, source_obj, ref, venue_query_client,
+                                     endpoint_name=endpoint_name)
 
 
 async def _resolve_org_ref(
@@ -536,6 +668,7 @@ async def _resolve_org_ref(
     ref: str | dict,
     relation_type: str,
     org_query_client: SKGIFQueryClient | None = None,
+    endpoint_name: str = "",
 ) -> None:
     """Upsert an organisation from a service node ref, then link it.
 
@@ -549,6 +682,11 @@ async def _resolve_org_ref(
     - ``str``    — ``local_identifier`` IRI; resolved via ``/organisations``
                    (``org_query_client``).  Falls back to a minimal IRI-derived
                    stub when no client is configured or the record is not found.
+
+    Local IRIs are stored as Tier 3 PIDs:
+    ``{"type": "local_identifier", "value": "<iri>", "origin": endpoint_name}``.
+    Deduplication is keyed on (type, value, origin) — the same IRI from two
+    different endpoints represents two distinct entities.
     """
     # Determine the local_identifier of the containing service for provenance.
     service_lid = (source_obj.raw_responses or {}).get("query_endpoint", {}).get("local_identifier")
@@ -562,15 +700,15 @@ async def _resolve_org_ref(
         # upsert_digital_object can match an existing record that was stored under the
         # sandbox IRI before external identifiers were available.
         node_lid = node.get("local_identifier")
-        if node_lid and node_lid.startswith("http"):
-            local_pid = {"type": "local", "value": node_lid}
+        if node_lid and node_lid.startswith("http") and "/ror.org/" not in node_lid:
+            local_pid = {"type": "local_identifier", "value": node_lid, "origin": endpoint_name}
             if not any(p.get("value") == node_lid for p in pids):
                 pids = [local_pid] + pids
         if not pids:
             if node_lid and "/ror.org/" in node_lid:
                 pids = [{"type": "ror", "value": node_lid.rstrip("/").rsplit("/", 1)[-1]}]
             elif node_lid:
-                pids = [{"type": "local", "value": node_lid}]
+                pids = [{"type": "local_identifier", "value": node_lid, "origin": endpoint_name}]
         if not pids:
             return
         raw = {"query_endpoint": node, "_embedded_from": service_lid or source_obj.source_local_id}
@@ -600,12 +738,12 @@ async def _resolve_org_ref(
                 if "/ror.org/" in lid:
                     pids = [{"type": "ror", "value": lid.rstrip("/").rsplit("/", 1)[-1]}]
                 else:
-                    pids = [{"type": "local", "value": lid}]
-            # Also include the original ref as a local PID so that upsert_digital_object
+                    pids = [{"type": "local_identifier", "value": lid, "origin": endpoint_name}]
+            # Also include the original ref as a Tier 3 PID so that upsert_digital_object
             # can find any existing record keyed on that sandbox IRI and merge the two
             # records together (rather than creating a duplicate with only the ROR PID).
             if ref.startswith("http") and "/ror.org/" not in ref:
-                local_pid = {"type": "local", "value": ref}
+                local_pid = {"type": "local_identifier", "value": ref, "origin": endpoint_name}
                 if not any(p.get("value") == ref for p in pids):
                     pids = [local_pid] + pids
         else:
@@ -613,7 +751,7 @@ async def _resolve_org_ref(
             if "/ror.org/" in ref:
                 pids = [{"type": "ror", "value": ref.rstrip("/").rsplit("/", 1)[-1]}]
             elif ref.startswith("http"):
-                pids = [{"type": "local", "value": ref}]
+                pids = [{"type": "local_identifier", "value": ref, "origin": endpoint_name}]
             else:
                 return
 
@@ -645,6 +783,7 @@ async def _resolve_venue_ref(
     source_obj: DigitalObject,
     ref: str,
     venue_query_client: SKGIFQueryClient,
+    endpoint_name: str = "",
 ) -> None:
     """Look up a single venue ref, upsert it, and create a HasVenue relationship."""
     if not isinstance(ref, str):
@@ -667,7 +806,7 @@ async def _resolve_venue_ref(
     name = node.get("name")
     pids = _node_identifiers_to_pids(node)
     if not pids and node.get("local_identifier"):
-        pids = [{"type": "url", "value": node["local_identifier"]}]
+        pids = [{"type": "local_identifier", "value": node["local_identifier"], "origin": endpoint_name}]
 
     venue_obj = await upsert_digital_object(session, {
         "pids": pids,
@@ -819,7 +958,28 @@ async def _enrich_source_with_openaire(
         # Merge projects: union by project ID so re-enrichment is idempotent.
         if updates.get("projects"):
             updates["projects"] = _merge_projects(obj.projects or [], updates["projects"])
+        # Detect clashes: fields where OpenAIRE provides a specific value that
+        # differs from an existing non-null value on the source object.
+        # Clashes are stored for UI display (amber badge) but do NOT overwrite.
+        clashes: dict = {}
+        for field, existing_val in (
+            ("object_type", obj.object_type),
+            ("access",      (obj.access or {}).get("type")),
+        ):
+            incoming_val = updates.get(field)
+            if field == "access":
+                incoming_val = (incoming_val or {}).get("type") if isinstance(incoming_val, dict) else None
+            if (incoming_val and existing_val
+                    and incoming_val != existing_val
+                    and incoming_val != "other"):
+                clashes[field] = {"existing": existing_val, "incoming": incoming_val, "source": "openaire"}
+                # Don't overwrite — keep existing value.
+                updates.pop(field, None)
+
         merged_raw = {**(obj.raw_responses or {}), "openaire": product}
+        if clashes:
+            existing_clashes = (obj.raw_responses or {}).get("_clashes", {})
+            merged_raw["_clashes"] = {**existing_clashes, **clashes}
         updates["raw_responses"] = merged_raw
 
         await session.execute(
@@ -987,23 +1147,48 @@ def _merge_projects(existing: list[dict], incoming: list[dict]) -> list[dict]:
     return list(merged.values())
 
 
-def _merge_pids(existing: list[dict], incoming: list[dict]) -> list[dict]:
-    """Union two PID lists, deduplicating by (type, value) pair.
+def _type_quality(t: str | None) -> int:
+    """Return a quality rank for an object_type value.
 
-    Normalises type to lowercase before comparing so that PIDs from different
-    ingestion paths (e.g. source endpoint returning "DOI" vs Scholexplorer returning
-    "doi") are treated as identical and not duplicated.
+    Used to prevent downgrading a specific type to a vaguer one during upsert.
+    A higher rank wins: specific types (2) > "other" (1) > None/unknown (0).
+    """
+    if t is None or t == "unknown":
+        return 0
+    if t == "other":
+        return 1
+    return 2
+
+
+def _merge_pids(existing: list[dict], incoming: list[dict]) -> list[dict]:
+    """Union two PID lists, deduplicating appropriately per tier.
+
+    Tier 1/2 PIDs: dedup key is (type, value).  Type is lowercased so PIDs from
+    different ingestion paths (e.g. "DOI" vs "doi") are treated as identical.
+
+    Tier 3 (local_identifier): dedup key is (type, value, origin) — same IRI from
+    two endpoints is two distinct entities.  The ``origin`` field is preserved.
 
     Preserves ordering: existing PIDs come first, new ones are appended.
-    All returned entries have their type lowercased.
     """
-    # Normalise existing entries and seed the seen set.
-    normalised: list[dict] = [{"type": p["type"].lower(), "value": p["value"]} for p in existing]
-    seen = {(p["type"], p["value"]) for p in normalised}
+    def _normalise(p: dict) -> dict:
+        t = p["type"].lower()
+        if t == "local_identifier":
+            return {"type": t, "value": p["value"], "origin": p.get("origin", "")}
+        return {"type": t, "value": p["value"]}
+
+    def _key(p: dict) -> tuple:
+        t = p["type"].lower()
+        if t == "local_identifier":
+            return (t, p["value"], p.get("origin", ""))
+        return (t, p["value"])
+
+    normalised = [_normalise(p) for p in existing]
+    seen = {_key(p) for p in normalised}
     merged = list(normalised)
     for p in incoming:
-        key = (p["type"].lower(), p["value"])
-        if key not in seen:
-            merged.append({"type": p["type"].lower(), "value": p["value"]})
-            seen.add(key)
+        k = _key(p)
+        if k not in seen:
+            merged.append(_normalise(p))
+            seen.add(k)
     return merged

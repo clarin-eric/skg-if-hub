@@ -23,6 +23,7 @@ def _make_obj(**kwargs):
         "citation_count": None,
         "fwci": None,
         "origin": "source_endpoint",
+        "publication_date": None,
         "raw_responses": {},
         "created_at": datetime.now(UTC),
         "last_checked": datetime.now(UTC),

@@ -4,28 +4,21 @@ Forwards keyword/filter/pagination parameters to the selected upstream endpoint
 and returns the `@graph` results plus pagination metadata.
 
 Query parameters:
-  source    — which upstream API to query (default: ``service``):
-                ``service``      — Services registry (first enabled endpoint)
-                ``cessda``       — CESSDA research products (first endpoint in
-                                   MESS_ENDPOINTS that has a ``products_client``)
-                ``organisation`` — Organisations registry
-                ``person``       — Persons registry
-                ``venue``        — Venues registry
-  keyword   — free-text keyword; mapped to the appropriate cf.search.* filter
-  filter    — raw SKG-IF filter string; overrides ``keyword`` if both are provided
-  page      — 1-based page number (default 1)
-  page_size — records per page (default 20, max 100)
+  endpoint    — endpoint name to query (default: first configured)
+  entity_type — entity type, or "all" for first available (default: "all")
+  keyword     — free-text keyword; mapped to the appropriate cf.search.* filter
+  filter      — raw SKG-IF filter string; overrides keyword if both are provided
+  page        — 1-based page number (default 1)
+  page_size   — records per page (default 20, max 100)
 
-The CESSDA products source is looked up dynamically from MESS_ENDPOINTS.  To
-enable it, add the CESSDA API as an entry in MESS_ENDPOINTS with a ``products_url``
-(or ``base_url``).
+GET /api/endpoints lists all configured endpoints and their served entity types.
+This is consumed by the query UI to populate the endpoint and type dropdowns.
 
 The endpoint is intentionally lightweight — it does not trigger enrichment.
-Use ``/enrich?pid=...`` to enrich a specific record once you have its PID.
+Use /enrich?pid=... to enrich a specific record once you have its PID.
 """
 
 import logging
-from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -37,11 +30,35 @@ router = APIRouter(prefix="/api")
 
 _MAX_PAGE_SIZE = 100
 
+# Priority order for entity_type="all": use the first client that is non-None.
+_TYPE_PRIORITY = [
+    "services", "products", "organisations", "persons",
+    "venues", "topics", "grants", "datasources",
+]
+
+# Maps entity-type key → SKGIFEndpoint dataclass field name.
+_ENTITY_TYPE_CLIENTS: dict[str, str] = {
+    "products":      "products_client",
+    "services":      "services_client",
+    "organisations": "org_client",
+    "persons":       "person_client",
+    "venues":        "venue_client",
+    "topics":        "topic_client",
+    "grants":        "grant_client",
+    "datasources":   "datasource_client",
+}
+
+
+class EndpointInfo(BaseModel):
+    name: str
+    entity_types: list[str]
+    requires_filter: bool = False
+
 
 class QueryResult(BaseModel):
     """Single node returned from the remote SKG-IF API.
 
-    Fields are union of research-product (CESSDA) and service (ext-srv) schemas;
+    Fields are union of research-product (products) and service (ext-srv) schemas;
     only the fields present in the source record will be populated.
     """
 
@@ -63,7 +80,9 @@ class QueryResult(BaseModel):
 class QueryResponse(BaseModel):
     """Paginated query response from the remote SKG-IF API."""
 
-    source: str
+    source: str           # endpoint name
+    entity_type: str      # resolved entity type used for this query
+    query_url: str | None # actual upstream URL that was called
     results: list[QueryResult]
     total: int | None
     page: int
@@ -74,7 +93,7 @@ def _parse_node(node: dict) -> QueryResult:
     """Extract display fields from a raw SKG-IF @graph node.
 
     Handles both:
-    - Research-product nodes (CESSDA-style): `titles` dict + `contributors`
+    - Research-product nodes (products): `titles` dict + `contributors`
     - Service nodes (ext-srv-style): flat `name` string + `descriptions` dict
     """
     # Flat `name` field (ext-srv API) takes priority; fall back to `titles` dict.
@@ -94,15 +113,18 @@ def _parse_node(node: dict) -> QueryResult:
 
     source_local_id = node.get("local_identifier") or node.get("localIdentifier")
 
-    # Extract first English description (ext-srv uses `descriptions` dict; others use `description`).
+    # Products use 'abstracts' (dcterms:abstract); services use 'descriptions'; flat fallback.
     description: str | None = None
-    descs_raw = node.get("descriptions", {})
-    if isinstance(descs_raw, dict):
-        for lang in ("en", "eng"):
-            if lang in descs_raw and descs_raw[lang]:
-                v = descs_raw[lang]
-                description = v[0] if isinstance(v, list) else v
-                break
+    for field in ("descriptions", "abstracts"):
+        descs_raw = node.get(field, {})
+        if isinstance(descs_raw, dict):
+            for lang in ("en", "eng"):
+                if lang in descs_raw and descs_raw[lang]:
+                    v = descs_raw[lang]
+                    description = v[0] if isinstance(v, list) else v
+                    break
+        if description is not None:
+            break
     if description is None:
         description = node.get("description")
 
@@ -126,18 +148,32 @@ def _parse_node(node: dict) -> QueryResult:
     )
 
 
+@router.get("/endpoints", response_model=list[EndpointInfo])
+async def list_endpoints(request: Request) -> list[EndpointInfo]:
+    """Return configured SKG-IF endpoints and their served entity types.
+
+    Entity types are listed in priority order (services first, then products, …).
+    Used by the query UI to populate the endpoint and type dropdowns.
+    """
+    return [
+        EndpointInfo(
+            name=ep.name,
+            entity_types=[
+                etype for etype in _TYPE_PRIORITY
+                if getattr(ep, _ENTITY_TYPE_CLIENTS[etype]) is not None
+            ],
+            requires_filter=ep.requires_filter,
+        )
+        for ep in request.app.state.endpoints
+    ]
+
+
 @router.get("/config")
 async def ui_config() -> dict:
     """Return public UI configuration values.
 
     Used by the static HTML UIs to adapt to the deployment without hardcoding
     service-specific URLs.  No authentication required.
-
-    Returns:
-        - ``service_name``         — human-readable name of this hub instance
-        - ``source_catalogue_url`` — URL template for linking objects to their source
-                                     catalogue (``{local_id}`` placeholder), or empty
-                                     string if not configured.
     """
     return {
         "service_name": settings.mess_service_name,
@@ -148,18 +184,8 @@ async def ui_config() -> dict:
 @router.get("/query", response_model=QueryResponse)
 async def query_skg_if(
     request: Request,
-    source: Literal["service", "cessda", "organisation", "person", "venue"] = Query(
-        default="service",
-        description=(
-            "Which upstream API to query: "
-            "`service` = Services registry, "
-            "`cessda` = CESSDA products API, "
-            "`organisation` = Organisations registry, "
-            "`person` = Persons registry, "
-            "`venue` = Venues registry. "
-            "Registry queries use the first configured registry (MESS_REGISTRIES)."
-        ),
-    ),
+    endpoint: str = Query(default="", description="Endpoint name; default: first configured"),
+    entity_type: str = Query(default="all", description="Entity type or 'all' for first available"),
     keyword: str | None = Query(default=None, description="Keyword to search for"),
     filter: str | None = Query(  # noqa: A002
         default=None,
@@ -170,40 +196,50 @@ async def query_skg_if(
 ) -> QueryResponse:
     """Search or browse a remote SKG-IF API endpoint.
 
-    Select the upstream with `source=service` (default) or `source=cessda`.
-    Does not trigger enrichment — use `/enrich?pid=...` for that.
+    Select the upstream endpoint by name (from GET /api/endpoints).
+    Does not trigger enrichment — use /enrich?pid=... for that.
 
     Raises:
+        404: Named endpoint not found.
+        503: No endpoint configured, or endpoint does not serve the requested type.
         502: The upstream API returned an error or is unreachable.
     """
     all_endpoints = request.app.state.endpoints
-    ep = all_endpoints[0] if all_endpoints else None
 
-    if source == "cessda":
-        # Find the first configured endpoint that serves research products.
-        products_ep = next((e for e in all_endpoints if e.products_client), None)
-        if not products_ep:
-            raise HTTPException(
-                status_code=503,
-                detail=(
-                    "No configured endpoint serves research products. "
-                    "Add the CESSDA API to MESS_ENDPOINTS with a products_url."
-                ),
-            )
-        query_client = products_ep.products_client
-    elif source == "organisation" and ep and ep.org_client:
-        query_client = ep.org_client
-    elif source == "person" and ep and ep.person_client:
-        query_client = ep.person_client
-    elif source == "venue" and ep and ep.venue_client:
-        query_client = ep.venue_client
-    elif ep and ep.services_client:
-        query_client = ep.services_client
+    # Select endpoint by name, or default to first.
+    if endpoint:
+        ep = next((e for e in all_endpoints if e.name == endpoint), None)
+        if ep is None:
+            raise HTTPException(status_code=404, detail=f"Endpoint '{endpoint}' not found")
     else:
-        raise HTTPException(status_code=503, detail="No configured endpoint serves that entity type")
+        ep = all_endpoints[0] if all_endpoints else None
+
+    if ep is None:
+        raise HTTPException(status_code=503, detail="No SKG-IF endpoint configured")
+
+    # Resolve client from entity type.
+    if entity_type == "all":
+        client = None
+        resolved_type = "unknown"
+        for etype in _TYPE_PRIORITY:
+            c = getattr(ep, _ENTITY_TYPE_CLIENTS[etype], None)
+            if c is not None:
+                client = c
+                resolved_type = etype
+                break
+    else:
+        field = _ENTITY_TYPE_CLIENTS.get(entity_type)
+        client = getattr(ep, field, None) if field else None
+        resolved_type = entity_type
+
+    if client is None:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Endpoint '{ep.name}' does not serve entity type '{entity_type}'",
+        )
 
     try:
-        data = await query_client.search(
+        data = await client.search(
             keyword=keyword,
             filter_str=filter,
             page=page,
@@ -218,6 +254,8 @@ async def query_skg_if(
     logger.info(
         "SKG-IF query served",
         extra={
+            "endpoint": ep.name,
+            "entity_type": resolved_type,
             "keyword": keyword,
             "filter": filter,
             "page": page,
@@ -227,7 +265,9 @@ async def query_skg_if(
     )
 
     return QueryResponse(
-        source=source,
+        source=ep.name,
+        entity_type=resolved_type,
+        query_url=data.get("query_url"),
         results=results,
         total=data["total"],
         page=page,

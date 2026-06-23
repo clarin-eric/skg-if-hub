@@ -56,6 +56,38 @@
     .sort-btn:hover { border-color: var(--blue); color: var(--blue); }
     .sort-btn.active { background: var(--blue); color: #fff; border-color: var(--blue); font-weight: 600; }
 
+    .type-btn {
+      padding: 5px 14px;
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      background: #fff;
+      font-size: 0.82rem;
+      cursor: pointer;
+      color: var(--gray);
+      font-weight: 500;
+    }
+    .type-btn:hover { border-color: var(--blue); color: var(--blue); }
+    .type-btn.active { background: var(--blue); color: #fff; border-color: var(--blue); font-weight: 600; }
+
+    .obj-type-badge {
+      display: inline-block;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: var(--gray-light);
+      color: var(--gray);
+      margin-right: 6px;
+    }
+    .type-dataset, .type-publication, .type-software { background: var(--blue-light); color: var(--blue); }
+    .type-organisation { background: #fef3c7; color: #92400e; }
+    .type-service { background: #ede9fe; color: #5b21b6; }
+    .type-person { background: var(--green-light); color: var(--green); }
+    .type-venue { background: #fce7f3; color: #9d174d; }
+    .type-unknown { background: var(--gray-light); color: var(--gray); font-style: italic; }
+
     .main { padding: 20px 24px; max-width: 960px; }
 
     .spinner { display: none; text-align: center; padding: 40px; color: var(--gray); font-size: 0.95rem; }
@@ -167,6 +199,14 @@
 </header>
 
 <div class="toolbar">
+  <span class="toolbar-label">Type</span>
+  <button class="type-btn active" data-type="">All</button>
+  <button class="type-btn" data-type="product">Products</button>
+  <button class="type-btn" data-type="organisation">Organisations</button>
+  <button class="type-btn" data-type="service">Services</button>
+  <button class="type-btn" data-type="person">Persons</button>
+</div>
+<div class="toolbar">
   <span class="toolbar-label">Sort by</span>
   <button class="sort-btn active" data-sort="enrichment_time">Enrichment time</button>
   <button class="sort-btn" data-sort="openaire_relations">OpenAIRE relations</button>
@@ -190,6 +230,7 @@
   const PAGE_SIZE = 20;
   let currentPage = 1;
   let currentSort = 'enrichment_time';
+  let currentType = '';
   let totalItems = 0;
   let sourceCatalogueUrl = '';
 
@@ -201,6 +242,16 @@
       document.title = cfg.service_name + ' — Browse';
     }
   }).catch(() => {});  // config is optional; fall back to defaults silently
+
+  document.querySelectorAll('.type-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.type-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      currentType = btn.dataset.type;
+      currentPage = 1;
+      load();
+    });
+  });
 
   document.querySelectorAll('.sort-btn').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -226,7 +277,8 @@
     summary.textContent = '';
 
     try {
-      const url = `/api/objects?page=${currentPage}&page_size=${PAGE_SIZE}&sort=${currentSort}`;
+      const typeParam = currentType ? `&object_type=${encodeURIComponent(currentType)}` : '';
+      const url = `/api/objects?page=${currentPage}&page_size=${PAGE_SIZE}&sort=${currentSort}${typeParam}`;
       const resp = await fetch(url);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
@@ -247,25 +299,81 @@
 
     const start = (currentPage - 1) * PAGE_SIZE + 1;
     const end = Math.min(currentPage * PAGE_SIZE, data.total);
+    const typeLabel = currentType
+      ? document.querySelector(`.type-btn[data-type="${currentType}"]`)?.textContent || currentType
+      : 'objects';
     summary.textContent = data.total
-      ? `Showing ${start}–${end} of ${data.total} source objects`
-      : '';
+      ? `Showing ${start}–${end} of ${data.total} ${typeLabel.toLowerCase()} stored`
+      : 'No objects found.';
 
     if (!data.items.length) {
       list.innerHTML = '<div class="empty">No objects found. Enrich a PID to get started.</div>';
       return;
     }
 
+    // Short display labels for type badges.
+    const TYPE_LABELS = {
+      organisation: 'org', publication: 'pub', datasource: 'datasrc',
+    };
+
     let html = '';
     for (const obj of data.items) {
-      const titleText = obj.title || primaryDoi(obj.pids) || firstPidValue(obj.pids) || `Object #${obj.id}`;
-      const doi = primaryDoi(obj.pids);
-      const detailUrl = doi
-        ? `index.html?pid=${encodeURIComponent(doi)}`
-        : `index.html?pid=${encodeURIComponent(firstPidValue(obj.pids))}`;
+      const titleText = obj.title || primaryPidLabel(obj.pids) || `Object #${obj.id}`;
+
+      // Primary action: enrich page for Tier-1 PIDs; fallback to website only.
+      // local_identifier stubs are intentionally non-actionable (sandbox IRIs don't resolve).
+      const pidParam = primaryPidParam(obj.pids);
+      const detailUrl   = pidParam ? `index.html?pid=${encodeURIComponent(pidParam)}` : null;
+      const actionUrl   = detailUrl || obj.website || null;
+      const actionExt   = !detailUrl && !!obj.website; // true = opens external URL
 
       html += '<div class="obj-card">';
-      html += `<div class="obj-title"><a href="${esc(detailUrl)}">${esc(titleText)}</a></div>`;
+      // Type badge + title on same line
+      const typeCls   = obj.object_type ? `type-${obj.object_type}` : 'type-unknown';
+      const typeLabel = TYPE_LABELS[obj.object_type] || obj.object_type || 'unknown';
+      html += `<div class="obj-title">`;
+      html += `<span class="obj-type-badge ${typeCls}">${esc(typeLabel)}</span>`;
+      if (actionUrl) {
+        const extras = actionExt ? ` target="_blank"` : '';
+        html += `<a href="${esc(actionUrl)}"${extras}>${esc(titleText)}</a>`;
+      } else {
+        html += `<span style="color:var(--gray)">${esc(titleText)}</span>`;
+      }
+      html += `</div>`;
+
+      // Identifier line: show Tier-1 PID as chip when present; else show local_identifier stubs.
+      if (pidParam) {
+        const pidEntry = (obj.pids || []).find(p => _PID_PRIORITY.includes((p.type||'').toLowerCase()));
+        if (pidEntry) {
+          const t = (pidEntry.type||'').toLowerCase();
+          const v = pidEntry.value || '';
+          let href = null, label = `${t}:${v}`;
+          if (t === 'doi')  { href = `https://doi.org/${v}`; }
+          else if (t === 'ror')  { href = v.startsWith('http') ? v : `https://ror.org/${v}`; label = `ror:${v.replace(/^https?:\/\/ror\.org\//,'')}`; }
+          else if (t === 'orcid') { href = v.startsWith('http') ? v : `https://orcid.org/${v}`; label = `orcid:${v.replace(/^https?:\/\/orcid\.org\//,'')}`; }
+          else if (t === 'handle') { const bare = v.replace(/^(https?:\/\/hdl\.handle\.net\/|hdl:)/,''); href = `https://hdl.handle.net/${bare}`; label = `hdl:${bare}`; }
+          const chip = href
+            ? `<a href="${esc(href)}" target="_blank" style="color:var(--blue);font-size:0.78rem">${esc(label)}</a>`
+            : `<span style="color:var(--gray);font-size:0.78rem">${esc(label)}</span>`;
+          html += `<div class="obj-meta">${chip}</div>`;
+        }
+      } else {
+        const localPids = (obj.pids || []).filter(p => (p.type||'').toLowerCase() === 'local_identifier');
+        if (localPids.length) {
+          html += '<div class="obj-meta" style="font-size:0.78rem;color:var(--gray);gap:4px;flex-direction:column;align-items:flex-start">';
+          localPids.forEach(p => {
+            const val = p.value || '';
+            const origin = p.origin ? ` <span style="opacity:0.7">(${esc(p.origin)})</span>` : '';
+            html += `<div style="font-size:0.78rem"><span style="color:var(--gray)">${esc(val)}</span>${origin}</div>`;
+          });
+          html += '</div>';
+        }
+      }
+
+      // Website for orgs/services/venues — only if different from the fallback already used as title link
+      if (obj.website && detailUrl) {
+        html += `<div class="obj-meta"><a href="${esc(obj.website)}" target="_blank" style="color:var(--blue)">${esc(obj.website)}</a></div>`;
+      }
 
       // Authors + year row
       const authors = formatAuthors(obj.creators);
@@ -318,14 +426,30 @@
     load();
   }
 
-  function primaryDoi(pids) {
-    if (!Array.isArray(pids)) return null;
-    const e = pids.find(p => (p.type || '').toLowerCase() === 'doi');
-    return e ? e.value : null;
+  // Return the best PID value to pass as ?pid= to index.html (accepted by /enrich).
+  // Tier 1 types: doi, ror, orcid, handle — all accepted as bare values.
+  // local_identifier is Tier 3 and not accepted, so we skip it.
+  const _PID_PRIORITY = ['doi', 'handle', 'ror', 'orcid', 'urn_nbn', 'ark'];
+  function primaryPidParam(pids) {
+    if (!Array.isArray(pids)) return '';
+    for (const t of _PID_PRIORITY) {
+      const e = pids.find(p => (p.type || '').toLowerCase() === t);
+      if (e) return e.value;
+    }
+    return '';
   }
 
-  function firstPidValue(pids) {
-    return Array.isArray(pids) && pids.length ? pids[0].value : '';
+  function primaryPidLabel(pids) {
+    if (!Array.isArray(pids) || !pids.length) return '';
+    const p = pids.find(p => (p.type||'') !== 'local_identifier') || pids[0];
+    return `${p.type}:${p.value}`;
+  }
+
+  // Return the first HTTP local_identifier value (used as fallback action URL).
+  function httpLocalIdentifier(pids) {
+    if (!Array.isArray(pids)) return null;
+    const e = pids.find(p => (p.type||'').toLowerCase() === 'local_identifier' && (p.value||'').startsWith('http'));
+    return e ? e.value : null;
   }
 
   function formatAuthors(creators) {

@@ -16,13 +16,13 @@ Error handling:
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_session
 from app.schemas.enrich import EnrichResponse
 from app.schemas.skg_if import build_json_ld
-from app.services.enrichment import run_enrichment
+from app.services.enrichment import _load_relationships, lookup_by_pid, run_enrichment
 from app.services.pid_validator import validate_and_normalise
 
 logger = logging.getLogger(__name__)
@@ -35,46 +35,64 @@ async def enrich(
     request: Request,
     session: AsyncSession = Depends(get_session),
     force: bool = False,
+    cache_only: bool = False,
+    endpoint: str | None = Query(default=None, description="Named endpoint for source fetch"),
+    entity_type: str | None = Query(
+        default=None,
+        description="Singular entity type hint, e.g. 'service', 'organisation', 'dataset'",
+    ),
 ) -> EnrichResponse:
-    """Enrich a research dataset by PID and return SKG-IF JSON-LD.
+    """Enrich a record by PID and return SKG-IF JSON-LD.
 
     Checks the PostgreSQL cache first.  If the object is fresh (within TTL), returns
-    cached data immediately.  Otherwise, calls Scholexplorer → OpenAIRE → OpenAlex
+    cached data immediately.  Otherwise, calls the source endpoint → OpenAIRE → OpenAlex
     and stores results before responding.
 
     Args:
-        pid: Persistent identifier in any supported format:
-             DOI (`10.xxx/...` or `https://doi.org/...`), Handle (`NNN/...`),
-             URN:NBN (`urn:nbn:xx:...`), ARK (`ark:/NNNNN/...`).
+        pid:         Persistent identifier.  Without `endpoint`, must be a Tier 1 PID
+                     (DOI, Handle, URN:NBN, ARK, ROR, ORCID).  With `endpoint`, a
+                     `local_identifier` URI is also accepted.
+        endpoint:    Named endpoint (from GET /api/endpoints) to use as the primary
+                     source for Step 2.  When omitted the configured source endpoint is used.
+        entity_type: Singular entity type hint ('service', 'organisation', …).  Used
+                     to select the right client on the named endpoint.
 
     Returns:
         `{"pid": "...", "cached": bool, "data": {<SKG-IF JSON-LD>}}`
 
     Raises:
-        400: PID format not recognised.
+        400: PID format not recognised (only raised when no explicit endpoint is given).
         502: Enrichment pipeline failed (downstream API error or DB issue).
     """
+    # Normalise the PID.  When an explicit endpoint is given, local_identifier values
+    # are allowed; otherwise strict Tier-1 validation applies (raises 400 on failure).
     try:
         pid_type, pid_value = validate_and_normalise(pid)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not endpoint:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        pid_type, pid_value = "local_identifier", pid
 
-    source_client = request.app.state.source_client
-    scholexplorer_client = request.app.state.scholexplorer_client
-    openaire_client = request.app.state.openaire_client
-    openalex_client = request.app.state.openalex_client
-    endpoints = request.app.state.endpoints
+    if cache_only:
+        async with session.begin():
+            obj = await lookup_by_pid(session, pid_type, pid_value)
+        if obj is None:
+            raise HTTPException(status_code=404, detail="Not enriched yet — use the Enrich button.")
+        related = await _load_relationships(session, obj.id)
+        return EnrichResponse(pid=pid_value, cached=True, data=build_json_ld(obj, related))
 
     try:
         source_obj, related, was_cached = await run_enrichment(
             pid=pid_value,
             session=session,
-            source_client=source_client,
-            scholexplorer_client=scholexplorer_client,
-            openaire_client=openaire_client,
-            openalex_client=openalex_client,
-            endpoints=endpoints,
+            source_endpoint=request.app.state.source_endpoint,
+            scholexplorer_client=request.app.state.scholexplorer_client,
+            openaire_client=request.app.state.openaire_client,
+            openalex_client=request.app.state.openalex_client,
+            endpoints=request.app.state.endpoints,
             force=force,
+            endpoint_name=endpoint,
+            entity_type=entity_type,
         )
     except Exception as exc:
         logger.error("Enrichment failed for PID %s: %s", pid_value, exc, exc_info=True)

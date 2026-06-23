@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     # The upstream service that provides research product metadata as SKG-IF JSON-LD.
     # Any SKG-IF-compliant endpoint can be plugged in here.
     mess_source_endpoint: str = "https://skg-if-staging.cessda.eu/api/products"
+    # Human-readable name for the source endpoint, stored in provenance metadata.
+    mess_source_endpoint_name: str = "source-endpoint"
     # Query-string pattern used to look up a product by PID; `{pid}` is substituted.
     mess_source_pid_filter: str = "filter=identifiers.id:{pid}"
 

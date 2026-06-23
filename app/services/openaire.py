@@ -180,4 +180,14 @@ class OpenAIREClient:
         if best.get("label"):
             updates["access"] = {"type": best["label"]}
 
+        # Object type: map OpenAIRE type strings to internal SKG-IF types.
+        _TYPE_MAP = {
+            "dataset":     "dataset",
+            "literature":  "publication",
+            "software":    "software",
+        }
+        oa_type = (product.get("type") or "").lower()
+        if oa_type in _TYPE_MAP:
+            updates["object_type"] = _TYPE_MAP[oa_type]
+
         return updates

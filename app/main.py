@@ -6,12 +6,13 @@ Using shared clients (rather than creating one per request) gives us connection
 pooling, persistent TCP connections, and a single point for timeout configuration.
 
 `app.state` keys (all set during lifespan startup):
-  - `source_client`        — SourceEndpointClient (SKG-IF products source API)
+  - `source_endpoint`      — SKGIFEndpoint with is_source=True; its products_client is
+                             used for PID-based enrichment lookups.  Derived from the
+                             first MESS_ENDPOINTS entry with "is_source": true, or
+                             synthesized from the legacy MESS_SOURCE_ENDPOINT config var.
   - `endpoints`            — list[SKGIFEndpoint]: one entry per configured SKG-IF
                              endpoint.  Each may serve any subset of the eight entity
                              types; only present entity types have a non-None client.
-                             To enable the CESSDA products browse UI, add the CESSDA
-                             API as an entry in MESS_ENDPOINTS with a ``products_url``.
   - `scholexplorer_client` — ScholexplorerClient (Scholix link discovery)
   - `openaire_client`      — OpenAIREClient (funder/access metadata)
   - `openalex_client`      — OpenAlexClient (citation metrics, topics)
@@ -40,12 +41,12 @@ from app.services.openaire import OpenAIREClient
 from app.services.openalex import OpenAlexClient
 from app.services.scholexplorer import ScholexplorerClient
 from app.services.skg_if_query import (
+    _DEFAULT_PID_FILTER,
     ENTITY_TYPE_FILTER_KEYS,
     ENTITY_TYPE_PATHS,
     SKGIFEndpoint,
     SKGIFQueryClient,
 )
-from app.services.source_endpoint import SourceEndpointClient
 
 
 def _configure_logging() -> None:
@@ -101,14 +102,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     timeout = httpx.Timeout(30.0, connect=5.0)
 
-    # One shared httpx client per external service — enables connection pooling.
-    source_http = httpx.AsyncClient(
-        base_url=settings.mess_source_endpoint,
-        timeout=timeout,
-        follow_redirects=True,
-    )
-    # Single shared connection pool for all registry endpoints (all are low-traffic,
-    # internal or local network calls).
+    # Single shared connection pool for all SKG-IF endpoints (source + registry).
     registry_http = httpx.AsyncClient(
         timeout=timeout,
         follow_redirects=True,
@@ -160,23 +154,46 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     }
 
     endpoint_configs: list[dict] = json.loads(settings.mess_endpoints)
+
+    # If the legacy MESS_SOURCE_ENDPOINT var is set and no MESS_ENDPOINTS entry carries
+    # "is_source": true, synthesize a source entry from the legacy config vars so
+    # existing deployments continue to work without changing their .env.
+    has_explicit_source = any(cfg.get("is_source") for cfg in endpoint_configs if cfg.get("enabled", True))
+    if not has_explicit_source and settings.mess_source_endpoint:
+        endpoint_configs = [{
+            "name": settings.mess_source_endpoint_name or "source-endpoint",
+            "products_url": settings.mess_source_endpoint,
+            "pid_filter": settings.mess_source_pid_filter,
+            "is_source": True,
+            "enabled": True,
+        }] + list(endpoint_configs)
+
     endpoints: list[SKGIFEndpoint] = []
     for cfg in endpoint_configs:
         if not cfg.get("enabled", True):
             continue
         base = cfg.get("base_url", "").rstrip("/")
+        pid_filter = cfg.get("pid_filter", _DEFAULT_PID_FILTER)
         clients: dict[str, SKGIFQueryClient] = {}
         for entity_type, path in ENTITY_TYPE_PATHS.items():
-            # Explicit per-type URL takes precedence over base_url expansion.
             url = cfg.get(f"{entity_type}_url") or (f"{base}{path}" if base else None)
             if not url:
                 continue
             filter_key = cfg.get(f"{entity_type}_filter_key", ENTITY_TYPE_FILTER_KEYS[entity_type])
+            page_size_param = cfg.get("page_size_param", "page_size")
             clients[entity_type] = SKGIFQueryClient(
-                registry_http, endpoint_url=url, keyword_filter_key=filter_key,
+                registry_http,
+                endpoint_url=url,
+                keyword_filter_key=filter_key,
+                pid_filter=pid_filter,
+                page_size_param=page_size_param,
             )
         endpoints.append(SKGIFEndpoint(
             name=cfg["name"],
+            is_source=bool(cfg.get("is_source", False)),
+            requires_filter=bool(cfg.get("requires_filter", False)),
+            pid_filter=pid_filter,
+            indexed_pids=cfg.get("indexed_pids", {}),
             **{_CLIENT_FIELD[k]: v for k, v in clients.items()},
         ))
     logger.info(
@@ -186,9 +203,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     if getattr(ep, v) is not None]} for ep in endpoints],
     )
 
-    # Wrap clients in service objects and attach to app.state.
-    app.state.source_client = SourceEndpointClient(source_http)
+    # Identify the source endpoint (first with is_source=True that has a products_client).
+    source_endpoint = next(
+        (ep for ep in endpoints if ep.is_source and ep.products_client), None
+    ) or next(
+        (ep for ep in endpoints if ep.products_client), None
+    )
+    if source_endpoint is None:
+        logger.warning("No source endpoint with a products_client found — enrichment will stub all lookups")
+
+    app.state.source_endpoint = source_endpoint
     app.state.endpoints = endpoints
+    # Expose source products client for /api/query browsing.
+    app.state.source_products_client = source_endpoint.products_client if source_endpoint else None
     app.state.scholexplorer_client = ScholexplorerClient(scholexplorer_http)
     app.state.openaire_client = OpenAIREClient(openaire_http)
     app.state.openalex_client = OpenAlexClient(openalex_http)
@@ -198,7 +225,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield  # Application runs here
 
     # ── Graceful shutdown: close all HTTP connections ──────────────────────
-    for client in (source_http, registry_http, scholexplorer_http, openaire_http, openalex_http):
+    for client in (registry_http, scholexplorer_http, openaire_http, openalex_http):
         await client.aclose()
 
     logger.info("Shutdown complete")
