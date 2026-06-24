@@ -17,9 +17,11 @@ Error handling:
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_session
+from app.models.digital_object import DigitalObject
 from app.schemas.enrich import EnrichResponse
 from app.schemas.skg_if import build_json_ld
 from app.services.enrichment import _load_relationships, lookup_by_pid, run_enrichment
@@ -116,3 +118,31 @@ async def enrich(
     )
 
     return EnrichResponse(pid=pid_value, cached=was_cached, data=json_ld)
+
+
+@router.delete("/enrich")
+async def delete_from_cache(
+    pid: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Remove a record from the cache by PID.
+
+    Deletes the DigitalObject and all its relationships (cascade).
+    Returns 404 if the record is not in the cache.
+    """
+    try:
+        pid_type, pid_value = validate_and_normalise(pid)
+    except ValueError:
+        if pid.startswith(("https://", "http://")):
+            pid_type, pid_value = "local_identifier", pid
+        else:
+            pid_type, pid_value = "local_identifier", pid
+
+    async with session.begin():
+        obj = await lookup_by_pid(session, pid_type, pid_value)
+        if obj is None:
+            raise HTTPException(status_code=404, detail="Record not found in cache.")
+        await session.execute(delete(DigitalObject).where(DigitalObject.id == obj.id))
+
+    logger.info("Deleted from cache", extra={"pid": pid_value})
+    return {"deleted": True, "pid": pid_value}

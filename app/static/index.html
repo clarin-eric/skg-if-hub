@@ -513,9 +513,11 @@
     const byId = {};
     for (let i = 1; i < graph.length; i++) byId[graph[i]['@id']] = graph[i];
 
-    // Cache badge + JSON debug button
+    // Cache badge + JSON debug button + remove-from-cache button
+    const currentPid = encodeURIComponent(pidInput.value.trim());
     const badge = `<span class="cache-badge ${cached ? 'cached' : 'fresh'}">${cached ? '↩ From cache' : '✓ Up to date'}</span>`
-                + `<button class="show-json-btn" onclick="showJsonModal()" title="Show raw JSON-LD">{ }</button>`;
+                + `<button class="show-json-btn" onclick="showJsonModal()" title="Show raw JSON-LD">{ }</button>`
+                + `<button class="show-json-btn" onclick="removeFromCache()" title="Remove this record from the cache" style="color:#c0392b;border-color:#e74c3c">✕ Remove</button>`;
 
     // Notice when no SKG-IF endpoint returned data for this record.
     // openaire/scholexplorer/openalex are external enrichment APIs, not SKG-IF endpoints.
@@ -748,6 +750,28 @@
     document.querySelectorAll('.source-chip').forEach(chip => {
       chip.classList.remove('contributed', 'not-contributed');
     });
+  }
+
+  async function removeFromCache() {
+    const pid = pidInput.value.trim();
+    if (!pid) return;
+    if (!confirm(`Remove "${pid}" from the cache?`)) return;
+    try {
+      const resp = await fetch(`/enrich?pid=${encodeURIComponent(pid)}`, { method: 'DELETE' });
+      if (resp.ok) {
+        results.classList.remove('active');
+        results.innerHTML = '';
+        resetChipContributions();
+        errorBanner.classList.remove('active');
+      } else {
+        const data = await resp.json().catch(() => ({}));
+        errorBanner.textContent = data.detail || `Delete failed (${resp.status})`;
+        errorBanner.classList.add('active');
+      }
+    } catch (e) {
+      errorBanner.textContent = `Delete failed: ${e.message}`;
+      errorBanner.classList.add('active');
+    }
   }
 
   function topicLabel(t) {
