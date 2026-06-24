@@ -165,10 +165,11 @@ def _build_mess_provenance(obj: DigitalObject) -> dict:
     """
     raw = obj.raw_responses or {}
 
-    # Determine which external APIs contributed data to this object.
+    # Determine which sources contributed data to this object.
+    # Use the actual endpoint name when available so the UI can display it directly.
     data_sources: list[str] = []
     if "source_endpoint" in raw:
-        data_sources.append("source_endpoint")
+        data_sources.append(raw.get("_source_endpoint_name") or "source_endpoint")
     if "openaire" in raw:
         data_sources.append("openaire")
     if "scholexplorer" in raw:
@@ -176,7 +177,7 @@ def _build_mess_provenance(obj: DigitalObject) -> dict:
     if "openalex" in raw:
         data_sources.append("openalex")
     if "query_endpoint" in raw:
-        data_sources.append("query_endpoint")
+        data_sources.append(raw.get("_query_endpoint_name") or "query_endpoint")
 
     provenance: dict = {
         "origin": obj.origin,

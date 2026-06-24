@@ -504,12 +504,20 @@
     const badge = `<span class="cache-badge ${cached ? 'cached' : 'fresh'}">${cached ? '↩ From cache' : '✓ Up to date'}</span>`
                 + `<button class="show-json-btn" onclick="showJsonModal()" title="Show raw JSON-LD">{ }</button>`;
 
-    // No source endpoint notice
+    // Notice when no SKG-IF endpoint returned data for this record.
+    // openaire/scholexplorer/openalex are external enrichment APIs, not SKG-IF endpoints.
     const dataSources = src._mess?.data_sources || [];
-    const noSourceNotice = !dataSources.includes('source_endpoint') && !dataSources.includes('query_endpoint')
-      ? `<div style="background:var(--orange-light);border:1px solid #ffcc80;border-radius:var(--radius);padding:8px 14px;margin-bottom:12px;font-size:0.85rem;color:#7c4a00;">
-           ⚠ No metadata from source endpoint — record enriched via external APIs only (OpenAIRE, Scholexplorer, OpenAlex).
-         </div>`
+    const EXTERNAL_APIS = new Set(['openaire', 'scholexplorer', 'openalex']);
+    const SOURCE_LABELS = { openaire: 'OpenAIRE', scholexplorer: 'Scholexplorer', openalex: 'OpenAlex' };
+    const hasSkgIfSource = dataSources.some(s => !EXTERNAL_APIS.has(s));
+    const noSourceNotice = !hasSkgIfSource
+      ? (() => {
+          const contributors = dataSources.filter(s => EXTERNAL_APIS.has(s)).map(s => SOURCE_LABELS[s] || s);
+          const via = contributors.length ? ` Enriched via: ${contributors.join(', ')}.` : '';
+          return `<div style="background:var(--orange-light);border:1px solid #ffcc80;border-radius:var(--radius);padding:8px 14px;margin-bottom:12px;font-size:0.85rem;color:#7c4a00;">
+               ⚠ No data returned by any configured SKG-IF endpoint.${via}
+             </div>`;
+        })()
       : '';
 
     // ── Source card ──────────────────────────────────────────────────────────
@@ -793,10 +801,10 @@
         Object.values(mess.clashes || {}).map(c => c.source)
       );
       html += '<div class="prov-sources"><strong>Data from:</strong> ';
-      // Map internal key names to actual endpoint names where known.
+      // Named endpoints now appear directly in data_sources; generic fallbacks for old records.
       const srcNameMap = {
         source_endpoint: mess.source_endpoint_name || 'source-endpoint',
-        query_endpoint:  mess.query_endpoint_name  || 'query-endpoint',
+        query_endpoint:  mess.query_endpoint_name  || 'SKG-IF endpoint',
         openaire:        'OpenAIRE',
         scholexplorer:   'Scholexplorer',
         openalex:        'OpenAlex',
