@@ -243,6 +243,50 @@
       padding: 14px 16px;
     }
     .related-card .title { font-size: 0.92rem; font-weight: 600; margin-bottom: 8px; }
+
+    .sources-panel {
+      background: var(--gray-light);
+      border-bottom: 1px solid var(--border);
+      padding: 6px 24px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 0.78rem;
+    }
+    .sources-label {
+      font-weight: 700;
+      color: var(--gray);
+      text-transform: uppercase;
+      letter-spacing: .04em;
+      white-space: nowrap;
+    }
+    .source-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 10px;
+      border-radius: 20px;
+      border: 1px solid var(--border);
+      background: #fff;
+      cursor: pointer;
+      user-select: none;
+      color: var(--gray);
+      font-size: 0.78rem;
+      transition: background .12s, border-color .12s;
+    }
+    .source-chip.on {
+      background: var(--blue-light);
+      border-color: var(--blue);
+      color: var(--blue);
+      font-weight: 600;
+    }
+    .source-chip .dot {
+      width: 7px; height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
+    }
   </style>
 </head>
 <body>
@@ -265,6 +309,11 @@
     <option value="">— select endpoint —</option>
   </select>
   <button id="enrich-btn" onclick="doEnrich(true)">Enrich</button>
+</div>
+
+<div class="sources-panel" id="sources-panel">
+  <span class="sources-label">Sources</span>
+  <div id="source-chips"></div>
 </div>
 
 <div class="main">
@@ -294,6 +343,26 @@
 
   let _lastJson = null;
 
+  // Source toggles — populated from /api/sources on page load.
+  const _sourceState = {};  // name → boolean (enabled)
+
+  fetch('/api/sources').then(r => r.json()).then(sources => {
+    const container = document.getElementById('source-chips');
+    sources.forEach(src => {
+      _sourceState[src.name] = true;
+      const chip = document.createElement('span');
+      chip.className = 'source-chip on';
+      chip.title = src.description + (src.requires_pid ? ` (requires ${src.requires_pid})` : '');
+      chip.dataset.source = src.name;
+      chip.innerHTML = `<span class="dot"></span>${src.name.replace(/_/g, ' ')}`;
+      chip.addEventListener('click', () => {
+        _sourceState[src.name] = !_sourceState[src.name];
+        chip.classList.toggle('on', _sourceState[src.name]);
+      });
+      container.appendChild(chip);
+    });
+  }).catch(() => {});
+
   // Read URL params — endpoint and entity_type are passed by query.html's Enrich link.
   const _urlParams   = new URLSearchParams(location.search);
   const _urlPid      = _urlParams.get('pid');
@@ -320,7 +389,7 @@
     if (_urlEndpoint) endpointSel.value = _urlEndpoint;
   }).catch(() => {});
 
-  // Build the /enrich query string, including endpoint/entity_type when available.
+  // Build the /enrich query string, including endpoint/entity_type/sources when available.
   function enrichParams(pid, force, cacheOnly) {
     const p = new URLSearchParams({ pid });
     const ep = endpointSel.style.display !== 'none' ? endpointSel.value : _urlEndpoint;
@@ -328,6 +397,12 @@
     if (_urlType)  p.set('entity_type', _urlType);
     if (force)     p.set('force', 'true');
     if (cacheOnly) p.set('cache_only', 'true');
+    // Only send sources param if at least one source is disabled (avoids noisy URLs).
+    const allNames = Object.keys(_sourceState);
+    const disabled = allNames.filter(n => !_sourceState[n]);
+    if (disabled.length > 0) {
+      allNames.filter(n => _sourceState[n]).forEach(n => p.append('sources', n));
+    }
     return p.toString();
   }
 
@@ -426,7 +501,7 @@
     for (let i = 1; i < graph.length; i++) byId[graph[i]['@id']] = graph[i];
 
     // Cache badge + JSON debug button
-    const badge = `<span class="cache-badge ${cached ? 'cached' : 'fresh'}">${cached ? '↩ From cache' : '✓ Freshly enriched'}</span>`
+    const badge = `<span class="cache-badge ${cached ? 'cached' : 'fresh'}">${cached ? '↩ From cache' : '✓ Up to date'}</span>`
                 + `<button class="show-json-btn" onclick="showJsonModal()" title="Show raw JSON-LD">{ }</button>`;
 
     // No source endpoint notice

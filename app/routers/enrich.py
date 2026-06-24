@@ -41,6 +41,10 @@ async def enrich(
         default=None,
         description="Singular entity type hint, e.g. 'service', 'organisation', 'dataset'",
     ),
+    sources: list[str] | None = Query(
+        default=None,
+        description="Enrichment sources to run (e.g. openaire, scholexplorer). Default: all.",
+    ),
 ) -> EnrichResponse:
     """Enrich a record by PID and return SKG-IF JSON-LD.
 
@@ -64,14 +68,19 @@ async def enrich(
         400: PID format not recognised (only raised when no explicit endpoint is given).
         502: Enrichment pipeline failed (downstream API error or DB issue).
     """
-    # Normalise the PID.  When an explicit endpoint is given, local_identifier values
-    # are allowed; otherwise strict Tier-1 validation applies (raises 400 on failure).
+    # Normalise the PID.  Tier 1 PIDs (DOI, Handle, ROR, ORCID, …) go through strict
+    # validation.  Any https:// URI that fails Tier-1 validation is accepted as a
+    # local_identifier — the enrichment pipeline will query all configured endpoints
+    # for it.  Non-URL values that fail validation are rejected with HTTP 400.
     try:
         pid_type, pid_value = validate_and_normalise(pid)
     except ValueError as exc:
-        if not endpoint:
+        if pid.startswith(("https://", "http://")):
+            pid_type, pid_value = "local_identifier", pid
+        elif not endpoint:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        pid_type, pid_value = "local_identifier", pid
+        else:
+            pid_type, pid_value = "local_identifier", pid
 
     if cache_only:
         async with session.begin():
@@ -93,6 +102,7 @@ async def enrich(
             force=force,
             endpoint_name=endpoint,
             entity_type=entity_type,
+            enabled_sources=set(sources) if sources else None,
         )
     except Exception as exc:
         logger.error("Enrichment failed for PID %s: %s", pid_value, exc, exc_info=True)

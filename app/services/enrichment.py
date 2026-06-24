@@ -41,7 +41,9 @@ PostgreSQL JSONB note:
 """
 
 import logging
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import cast, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
@@ -81,6 +83,36 @@ _PID_URL_PREFIX: dict[str, str] = {
     "ror":   "https://ror.org/",
     "orcid": "https://orcid.org/",
 }
+
+
+@dataclass
+class EnrichmentContext:
+    """Shared state and clients threaded through all enrichment source adapters."""
+    endpoints: list["SKGIFEndpoint"]
+    scholexplorer_client: "ScholexplorerClient"
+    openaire_client: "OpenAIREClient"
+    openalex_client: "OpenAlexClient"
+    # Populated by the scholexplorer source; consumed by the openalex source.
+    scholex_target_ids: set[int] = field(default_factory=set)
+
+
+@dataclass
+class EnrichmentSource:
+    """Descriptor for one enrichment source in the pipeline.
+
+    Sources run in fixed ``order_rank`` order; ``enabled_sources`` can skip but never
+    reorder.  Ordering is load-bearing: OpenAIRE (rank 10) expands the DOI list and
+    adds ORCIDs that agent_resolution (rank 15) and Scholexplorer (rank 20) then use.
+    Disabling an earlier source may reduce what later sources can find.
+    """
+    name: str
+    kind: str           # "external" | "skgif"
+    description: str
+    applies_to: frozenset[str]   # empty = applies to all entity types
+    requires_pid: str | None     # PID type required in obj.pids; None = no requirement
+    order_rank: int
+    run: Any            # async (AsyncSession, DigitalObject, EnrichmentContext) -> None
+    enabled_by_default: bool = True
 
 
 async def lookup_by_pid(session: AsyncSession, pid_type: str, pid_value: str) -> DigitalObject | None:
@@ -266,6 +298,7 @@ async def run_enrichment(
     force: bool = False,
     endpoint_name: str | None = None,
     entity_type: str | None = None,
+    enabled_sources: set[str] | None = None,
 ) -> tuple[DigitalObject, list[tuple[DigitalObject, Relationship]], bool]:
     """Run the full enrichment pipeline for a PID.
 
@@ -310,18 +343,15 @@ async def run_enrichment(
 
         # -- Step 2: Fetch from source endpoint -----------------------------------
         if source_obj is None:
-            if endpoint_name:
-                # Explicit endpoint named: find it and use the client for the given entity type.
+            if endpoint_name and pid_type != "local_identifier":
+                # Explicit endpoint named for a Tier-1 PID: use only that endpoint.
                 named_ep = next((e for e in (endpoints or []) if e.name == endpoint_name), None)
                 category = SINGULAR_TYPE_TO_CATEGORY.get(entity_type or "", "products")
                 field = CLIENT_FIELD_MAP.get(category, "products_client")
                 src_client = getattr(named_ep, field, None) if named_ep else None
 
                 if src_client:
-                    if pid_type == "local_identifier":
-                        node = await src_client.lookup_by_local_identifier(pid_value)
-                    else:
-                        node = await src_client.fetch_by_pid(pid_value, pid_type=pid_type)
+                    node = await src_client.fetch_by_pid(pid_value, pid_type=pid_type)
                 else:
                     node = None
 
@@ -338,6 +368,63 @@ async def run_enrichment(
                         "raw_responses": {},
                     }
                 fields.setdefault("raw_responses", {})["_source_endpoint_name"] = endpoint_name
+            elif pid_type == "local_identifier":
+                # local_identifier without a named endpoint: probe all configured endpoints.
+                # Each endpoint's client is selected by entity_type hint (or services→products
+                # priority order).  First endpoint that recognises the URI wins; silence on
+                # no-match (unknown local_identifier is not an error).
+                node = None
+                matched_client = None
+                matched_ep_name = None
+                category = SINGULAR_TYPE_TO_CATEGORY.get(entity_type or "", None)
+                # If a named endpoint was given, try it first; then fall through to the rest.
+                all_eps = list(endpoints or [])
+                if endpoint_name:
+                    all_eps.sort(key=lambda e: 0 if e.name == endpoint_name else 1)
+                for ep in all_eps:
+                    if category:
+                        client_field = CLIENT_FIELD_MAP.get(category)
+                        ep_client = getattr(ep, client_field, None) if client_field else None
+                        candidates = [ep_client] if ep_client else []
+                    else:
+                        # No entity_type hint: try all clients this endpoint has, priority order.
+                        candidates = [
+                            getattr(ep, CLIENT_FIELD_MAP[t], None)
+                            for t in (
+                                "services", "organisations", "persons", "products",
+                                "venues", "topics", "grants", "datasources",
+                            )
+                            if getattr(ep, CLIENT_FIELD_MAP[t], None) is not None
+                        ]
+                    for ep_client in candidates:
+                        try:
+                            node = await ep_client.lookup_by_local_identifier(pid_value)
+                        except Exception as exc:
+                            logger.debug(
+                                "local_identifier lookup failed",
+                                extra={"ep": ep.name, "pid": pid_value, "error": str(exc)},
+                            )
+                            node = None
+                        if node:
+                            matched_client = ep_client
+                            matched_ep_name = ep.name
+                            break
+                    if node:
+                        break
+
+                if node and matched_client:
+                    fields = matched_client.parse_product(node)
+                    pid_entry = pid_to_json(pid_type, pid_value)
+                    if pid_entry not in fields["pids"]:
+                        fields["pids"].append(pid_entry)
+                    fields.setdefault("raw_responses", {})["_source_endpoint_name"] = matched_ep_name
+                else:
+                    fields = {
+                        "pids": [pid_to_json(pid_type, pid_value)],
+                        "object_type": entity_type or None,
+                        "origin": "source_endpoint",
+                        "raw_responses": {},
+                    }
             else:
                 # Default path: use the configured source endpoint's products_client.
                 src_client = source_endpoint.products_client if source_endpoint else None
@@ -399,110 +486,30 @@ async def run_enrichment(
                 if found:
                     break
 
-        # -- Step 2.6: Resolve related organisations from Services API ------------
-        # Services records include `relevant_organisations` as ROR URLs.
-        # Look each one up in the Organisations endpoint, upsert as a DigitalObject
-        # of type "organisation", and create a HasOrganisation relationship so they
-        # appear as linked entities in the enrichment response.
-        qe = (source_obj.raw_responses or {}).get("query_endpoint")
-        if qe and endpoints:
-            # ServiceServiceAPI is the authoritative source for all entity types it manages.
-            # Use its /organisations and /venues endpoints (via the configured clients) to
-            # resolve org and venue refs from the service record.
-            for endpoint in endpoints:
-                if endpoint.org_client or endpoint.venue_client:
-                    await _resolve_service_entity_links(
-                        session, source_obj, qe,
-                        org_query_client=endpoint.org_client,
-                        venue_query_client=endpoint.venue_client,
-                        endpoint_name=endpoint.name,
-                    )
-
-        # -- Step 3: OpenAIRE enrichment of source --------------------------------
-        # Query OpenAIRE Graph by DOI to expand the source pids array (OpenAIRE
-        # deduplicates across repositories and may know additional DOIs), store the
-        # dedup ID, add authors with ORCIDs, FOS/SDG domain topics, free-text keywords,
-        # funding projects (with funder name, code, jurisdiction), and access metadata.
-        await _enrich_source_with_openaire(session, source_obj, openaire_client)
-
-        # -- Step 3.5: Agent resolution ------------------------------------------
-        # Walk the (now-enriched) creators list and resolve any contributor with an
-        # ORCID into a first-class Person DigitalObject linked via HasContributor.
-        # Runs after OpenAIRE enrichment so ORCIDs discovered in that step are included.
-        person_clients = [ep.person_client for ep in (endpoints or []) if ep.person_client]
-        await _resolve_agents(session, source_obj, person_clients=person_clients)
-
-        # -- Step 4: Scholexplorer -- loop over all source DOIs -------------------
-        # After OpenAIRE expansion source_obj.pids may include additional DOIs;
-        # query Scholexplorer with each to maximise link coverage.
-        # Each related object's raw_responses includes `_found_via_doi` so the user
-        # can trace which source PID produced each discovered link.
-        # upsert_relationship is idempotent -- duplicate edges from multiple DOIs are safe.
-        scholex_target_ids: set[int] = set()
-
-        for doi in _get_all_dois(source_obj):
-            links = await scholexplorer_client.find_links(doi)
-            logger.info(
-                "Scholexplorer links found",
-                extra={"doi": doi, "count": len(links)},
+        # -- Steps 3–6: Enrichment sources (entity-type-driven, ordered) ----------
+        # Each source declares which entity types it applies to and what PID type
+        # (if any) it requires.  Sources run in fixed canonical order; enabled_sources
+        # can skip but never reorder.  Ordering is load-bearing: OpenAIRE (rank 10)
+        # expands the DOI list and adds ORCIDs that later sources consume.
+        ctx = EnrichmentContext(
+            endpoints=endpoints or [],
+            scholexplorer_client=scholexplorer_client,
+            openaire_client=openaire_client,
+            openalex_client=openalex_client,
+        )
+        for source in _applicable_sources(source_obj, enabled_sources):
+            logger.debug(
+                "Running enrichment source",
+                extra={"source": source.name, "object_id": source_obj.id},
             )
-
-            for link in links:
-                parsed = scholexplorer_client.parse_link(link)
-                if not parsed:
-                    continue
-
-                try:
-                    # Tag the target's raw_responses with the source DOI that found it
-                    # so the provenance is visible in the API response.
-                    target_fields = parsed["target"]
-                    target_fields["raw_responses"]["_found_via_doi"] = doi
-
-                    target_obj = await upsert_digital_object(session, target_fields)
-                    await upsert_relationship(
-                        session, source_obj.id, target_obj.id, parsed["relation_type"], "scholexplorer"
-                    )
-                    scholex_target_ids.add(target_obj.id)
-                except Exception as exc:
-                    logger.warning(
-                        "process_link failed",
-                        extra={"error": str(exc), "doi": doi},
-                    )
-
-        # -- Step 5: OpenAlex enrichment of source --------------------------------
-        # Citation counts using ALL DOIs in the (now-expanded) pids list (after
-        # Scholexplorer may have contributed additional PIDs via merged records).
-        # All per-DOI results are stored in raw_responses["openalex_per_doi"] so
-        # the user can compare citation counts across different DOIs for the same object.
-        if _get_all_dois(source_obj):
             try:
-                await _enrich_openalex(session, source_obj, openalex_client)
+                await source.run(session, source_obj, ctx)
+                await session.refresh(source_obj)
             except Exception as exc:
                 logger.warning(
-                    "Enrichment sub-task failed",
-                    extra={"object_id": source_obj.id, "source": "openalex", "error": str(exc)},
+                    "Enrichment source failed",
+                    extra={"source": source.name, "object_id": source_obj.id, "error": str(exc)},
                 )
-
-        # -- Step 6: OpenAlex enrichment of Scholexplorer-discovered objects ------
-        # Fetch citation counts for every related object found in Step 4.
-        # Runs after source enrichment so it does not delay the source object's
-        # citation data.  Skip objects already enriched (reachable via multiple source DOIs).
-        enriched_ids: set[int] = set()
-        for target_id in scholex_target_ids:
-            # Reload from session to get the current pids (may have been updated by upsert).
-            result = await session.execute(
-                select(DigitalObject).where(DigitalObject.id == target_id)
-            )
-            target_obj = result.scalar_one_or_none()
-            if target_obj and target_obj.id not in enriched_ids and _get_all_dois(target_obj):
-                try:
-                    await _enrich_openalex(session, target_obj, openalex_client)
-                    enriched_ids.add(target_obj.id)
-                except Exception as exc:
-                    logger.warning(
-                        "process_link failed",
-                        extra={"error": str(exc), "object_id": target_obj.id},
-                    )
 
     # Transaction committed -- reload the source object and its relationships.
     await session.refresh(source_obj)
@@ -1192,3 +1199,178 @@ def _merge_pids(existing: list[dict], incoming: list[dict]) -> list[dict]:
             merged.append(_normalise(p))
             seen.add(k)
     return merged
+
+
+# ---------------------------------------------------------------------------
+# Enrichment source adapter functions
+# ---------------------------------------------------------------------------
+
+async def _run_service_links(
+    session: AsyncSession, obj: DigitalObject, ctx: EnrichmentContext
+) -> None:
+    """Resolve organisation and venue links from a Services API record."""
+    qe = (obj.raw_responses or {}).get("query_endpoint")
+    if not qe or not ctx.endpoints:
+        return
+    for ep in ctx.endpoints:
+        if ep.org_client or ep.venue_client:
+            await _resolve_service_entity_links(
+                session, obj, qe,
+                org_query_client=ep.org_client,
+                venue_query_client=ep.venue_client,
+                endpoint_name=ep.name,
+            )
+
+
+async def _run_openaire(
+    session: AsyncSession, obj: DigitalObject, ctx: EnrichmentContext
+) -> None:
+    """Enrich with OpenAIRE Graph API (PIDs, ORCIDs, projects, access)."""
+    await _enrich_source_with_openaire(session, obj, ctx.openaire_client)
+
+
+async def _run_agent_resolution(
+    session: AsyncSession, obj: DigitalObject, ctx: EnrichmentContext
+) -> None:
+    """Resolve Person entities from creator ORCIDs via configured SKG-IF endpoints."""
+    person_clients = [ep.person_client for ep in ctx.endpoints if ep.person_client]
+    await _resolve_agents(session, obj, person_clients=person_clients)
+
+
+async def _run_scholexplorer(
+    session: AsyncSession, obj: DigitalObject, ctx: EnrichmentContext
+) -> None:
+    """Discover dataset↔publication links via Scholexplorer for all DOIs."""
+    for doi in _get_all_dois(obj):
+        links = await ctx.scholexplorer_client.find_links(doi)
+        logger.info(
+            "Scholexplorer links found",
+            extra={"doi": doi, "count": len(links)},
+        )
+        for link in links:
+            parsed = ctx.scholexplorer_client.parse_link(link)
+            if not parsed:
+                continue
+            try:
+                target_fields = parsed["target"]
+                target_fields["raw_responses"]["_found_via_doi"] = doi
+                target_obj = await upsert_digital_object(session, target_fields)
+                await upsert_relationship(
+                    session, obj.id, target_obj.id, parsed["relation_type"], "scholexplorer"
+                )
+                ctx.scholex_target_ids.add(target_obj.id)
+            except Exception as exc:
+                logger.warning(
+                    "process_link failed",
+                    extra={"error": str(exc), "doi": doi},
+                )
+
+
+async def _run_openalex(
+    session: AsyncSession, obj: DigitalObject, ctx: EnrichmentContext
+) -> None:
+    """Fetch OpenAlex citation metrics for the source and Scholexplorer-discovered objects."""
+    if _get_all_dois(obj):
+        try:
+            await _enrich_openalex(session, obj, ctx.openalex_client)
+        except Exception as exc:
+            logger.warning(
+                "Enrichment sub-task failed",
+                extra={"object_id": obj.id, "source": "openalex", "error": str(exc)},
+            )
+
+    enriched_ids: set[int] = set()
+    for target_id in ctx.scholex_target_ids:
+        result = await session.execute(
+            select(DigitalObject).where(DigitalObject.id == target_id)
+        )
+        target_obj = result.scalar_one_or_none()
+        if target_obj and target_obj.id not in enriched_ids and _get_all_dois(target_obj):
+            try:
+                await _enrich_openalex(session, target_obj, ctx.openalex_client)
+                enriched_ids.add(target_obj.id)
+            except Exception as exc:
+                logger.warning(
+                    "process_link failed",
+                    extra={"error": str(exc), "object_id": target_obj.id},
+                )
+
+
+# ---------------------------------------------------------------------------
+# Source registry
+# ---------------------------------------------------------------------------
+
+_PRODUCT_TYPES = frozenset({"dataset", "publication", "software", "other"})
+
+ENRICHMENT_SOURCES: list[EnrichmentSource] = [
+    EnrichmentSource(
+        name="skgif_service_links",
+        kind="skgif",
+        description="Resolve organisation/venue links from service records via configured SKG-IF endpoints",
+        applies_to=frozenset({"service"}),
+        requires_pid=None,
+        order_rank=5,
+        run=_run_service_links,
+    ),
+    EnrichmentSource(
+        name="openaire",
+        kind="external",
+        description="OpenAIRE Graph API — expands PIDs, adds ORCIDs, funding projects, access",
+        applies_to=_PRODUCT_TYPES,
+        requires_pid="doi",
+        order_rank=10,
+        run=_run_openaire,
+    ),
+    EnrichmentSource(
+        name="agent_resolution",
+        kind="skgif",
+        description="Resolve Person entities from creator ORCIDs via configured SKG-IF endpoints",
+        applies_to=frozenset(),
+        requires_pid=None,
+        order_rank=15,
+        run=_run_agent_resolution,
+    ),
+    EnrichmentSource(
+        name="scholexplorer",
+        kind="external",
+        description="Scholexplorer — dataset↔publication link discovery via Scholix",
+        applies_to=_PRODUCT_TYPES,
+        requires_pid="doi",
+        order_rank=20,
+        run=_run_scholexplorer,
+    ),
+    EnrichmentSource(
+        name="openalex",
+        kind="external",
+        description="OpenAlex — citation counts and FWCI for source and Scholexplorer-found objects",
+        applies_to=_PRODUCT_TYPES,
+        requires_pid="doi",
+        order_rank=30,
+        run=_run_openalex,
+    ),
+]
+
+
+def _has_pid_type(obj: DigitalObject, pid_type: str) -> bool:
+    """Return True if obj.pids contains at least one PID of the given type."""
+    return any(p.get("type") == pid_type for p in (obj.pids or []))
+
+
+def _applicable_sources(
+    obj: DigitalObject, enabled_sources: set[str] | None
+) -> list[EnrichmentSource]:
+    """Return enrichment sources applicable to obj, in canonical order.
+
+    Filters by enabled_sources name set, entity-type applicability, and required PID
+    presence.  Always returns sources sorted by ascending order_rank.
+    """
+    result = []
+    for source in sorted(ENRICHMENT_SOURCES, key=lambda s: s.order_rank):
+        if enabled_sources is not None and source.name not in enabled_sources:
+            continue
+        if source.applies_to and obj.object_type not in source.applies_to:
+            continue
+        if source.requires_pid and not _has_pid_type(obj, source.requires_pid):
+            continue
+        result.append(source)
+    return result

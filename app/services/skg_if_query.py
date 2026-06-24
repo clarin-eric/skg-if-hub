@@ -190,6 +190,25 @@ class SKGIFQueryClient:
         response = await request_with_backoff(
             lambda: self._client.get(self._endpoint_url, params=params)
         )
+
+        # 404 / 501 on a list endpoint means "this type has no records or is not
+        # implemented here" — treat as empty rather than propagating an error.
+        # This is common when base_url expansion creates a URL for an entity type
+        # the endpoint doesn't serve (e.g. /datasources on a services-only API).
+        if response.status_code in (404, 501):
+            logger.debug(
+                "Endpoint returned %d — treating as empty",
+                response.status_code,
+                extra={"url": self._endpoint_url},
+            )
+            return {
+                "results": [],
+                "total": 0,
+                "page": page,
+                "page_size": page_size,
+                "query_url": str(response.request.url),
+            }
+
         response.raise_for_status()
 
         data = response.json()

@@ -23,3 +23,9 @@ htmlcov/
 .vscode/
 *.swp
 
+# Claude Code session data
+.claude/
+
+# Dev stack environment (contains credentials)
+.env.dev
+

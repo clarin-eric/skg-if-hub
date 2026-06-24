@@ -24,6 +24,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from app.config import settings
+from app.services.enrichment import ENRICHMENT_SOURCES
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
@@ -47,6 +48,15 @@ _ENTITY_TYPE_CLIENTS: dict[str, str] = {
     "grants":        "grant_client",
     "datasources":   "datasource_client",
 }
+
+
+class EnrichmentSourceInfo(BaseModel):
+    name: str
+    kind: str
+    description: str
+    applies_to: list[str]   # empty = all entity types
+    requires_pid: str | None
+    enabled_by_default: bool
 
 
 class EndpointInfo(BaseModel):
@@ -166,6 +176,34 @@ async def list_endpoints(request: Request) -> list[EndpointInfo]:
         )
         for ep in request.app.state.endpoints
     ]
+
+
+@router.get("/sources", response_model=list[EnrichmentSourceInfo])
+async def list_sources(
+    entity_type: str | None = Query(
+        default=None,
+        description="Filter to sources applicable to this entity type (e.g. 'dataset', 'service').",
+    ),
+) -> list[EnrichmentSourceInfo]:
+    """Return enrichment sources, optionally filtered by entity type.
+
+    Use this to populate source toggle controls in the UI.  Sources are returned in
+    canonical execution order (ascending order_rank).  Pass their ``name`` values in
+    the ``?sources=`` parameter of GET /enrich to select a subset.
+    """
+    result = []
+    for source in sorted(ENRICHMENT_SOURCES, key=lambda s: s.order_rank):
+        if entity_type and source.applies_to and entity_type not in source.applies_to:
+            continue
+        result.append(EnrichmentSourceInfo(
+            name=source.name,
+            kind=source.kind,
+            description=source.description,
+            applies_to=sorted(source.applies_to),
+            requires_pid=source.requires_pid,
+            enabled_by_default=source.enabled_by_default,
+        ))
+    return result
 
 
 @router.get("/config")

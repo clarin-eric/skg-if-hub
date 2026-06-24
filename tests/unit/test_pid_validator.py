@@ -73,7 +73,7 @@ class TestValidateAndNormalise:
         assert value == "10.1234/my-dataset"
 
     def test_invalid_raises(self):
-        with pytest.raises(ValueError, match="Unsupported PID"):
+        with pytest.raises(ValueError, match="Unrecognised identifier"):
             validate_and_normalise("ftp://bad-pid")
 
     def test_doi_url_normalised(self):

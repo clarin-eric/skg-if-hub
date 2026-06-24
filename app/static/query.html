@@ -358,6 +358,10 @@
   // Endpoint name → entity_types list, populated by loadEndpoints().
   let endpointMeta = {};
 
+  // AbortController for the in-flight fetch — replaced each call so switching
+  // endpoint or type immediately cancels any pending request.
+  let _searchAbort = null;
+
   keywordInput.addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(1); });
   filterInput.addEventListener('keydown',  e => { if (e.key === 'Enter') doSearch(1); });
 
@@ -435,16 +439,16 @@
     currentEndpoint = endpointSelect.value;
     const meta = endpointMeta[currentEndpoint] || {};
     updateTypeSelect(meta.entity_types || []);
-    if (keywordInput.value.trim() || filterInput.value.trim()) {
-      doSearch(1);
-    } else if (meta.requires_filter) {
+    if (meta.requires_filter && !keywordInput.value.trim() && !filterInput.value.trim()) {
       showFilterHint();
+    } else {
+      doSearch(1);
     }
   }
 
   function onTypeChange() {
     currentEntityType = typeSelect.value;
-    if (keywordInput.value.trim() || filterInput.value.trim()) doSearch(1);
+    doSearch(1);
   }
 
   function toggleFilter() {
@@ -473,6 +477,11 @@
       return;
     }
 
+    // Cancel any in-flight request before starting a new one.
+    if (_searchAbort) _searchAbort.abort();
+    _searchAbort = new AbortController();
+    const signal = _searchAbort.signal;
+
     currentPage = page;
 
     searchBtn.disabled = true;
@@ -491,7 +500,7 @@
       if (filter)       params.set('filter', filter);
       else if (keyword) params.set('keyword', keyword);
 
-      const resp = await fetch(`/api/query?${params}`);
+      const resp = await fetch(`/api/query?${params}`, { signal });
       const text = await resp.text();
       if (!resp.ok) {
         let msg = text;
@@ -502,6 +511,7 @@
       currentTotal = data.total;
       render(data);
     } catch (e) {
+      if (e.name === 'AbortError') return;  // silently discard cancelled request
       errorBanner.textContent = e.message || 'Unknown error';
       errorBanner.classList.add('active');
     } finally {
