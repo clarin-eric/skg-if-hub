@@ -287,6 +287,17 @@
       background: currentColor;
       flex-shrink: 0;
     }
+    /* Post-enrichment contribution states (override .on) */
+    .source-chip.contributed {
+      background: #eafaf1; border-color: #27ae60; color: #1e8449; font-weight: 600;
+    }
+    .source-chip.not-contributed {
+      background: #fafafa; border-color: #ddd; color: #aaa; font-weight: 400;
+    }
+    .source-chip.not-contributed .dot {
+      background: transparent;
+      border: 1.5px solid #aaa;
+    }
   </style>
 </head>
 <body>
@@ -418,6 +429,7 @@
     errorBanner.classList.remove('active');
     results.classList.remove('active');
     results.innerHTML = '';
+    resetChipContributions();
     try {
       const resp = await fetch(`/enrich?${enrichParams(pid, false, true)}`);
       const text = await resp.text();
@@ -450,6 +462,7 @@
     errorBanner.classList.remove('active');
     results.classList.remove('active');
     results.innerHTML = '';
+    resetChipContributions();
 
     try {
       const resp = await fetch(`/enrich?${enrichParams(pid, force, false)}`);
@@ -702,6 +715,39 @@
 
     results.innerHTML = html;
     results.classList.add('active');
+    updateChipContributions(dataSources, graph);
+  }
+
+  // Update source chip appearance to reflect contribution after enrichment.
+  // contributed (green) = source added data to this record
+  // not-contributed (dimmed hollow dot) = source was enabled but added nothing
+  // Chips that are toggled off are left unchanged.
+  function updateChipContributions(dataSources, graph) {
+    const EXTERNAL_APIS = new Set(['openaire', 'scholexplorer', 'openalex']);
+    const hasSkgIfData = dataSources.some(s => !EXTERNAL_APIS.has(s));
+    const hasAgentNodes = graph.slice(1).some(n => {
+      const t = (n.type || n.entity_type || '').toLowerCase();
+      return t === 'person' || t === 'organisation';
+    });
+
+    document.querySelectorAll('.source-chip').forEach(chip => {
+      if (!chip.classList.contains('on')) return; // skip disabled chips
+      chip.classList.remove('contributed', 'not-contributed');
+      const name = chip.dataset.source;
+      let contributed = false;
+      if (name === 'skgif_service_links')  contributed = hasSkgIfData;
+      else if (name === 'openaire')        contributed = dataSources.includes('openaire');
+      else if (name === 'agent_resolution') contributed = hasAgentNodes;
+      else if (name === 'scholexplorer')   contributed = dataSources.includes('scholexplorer');
+      else if (name === 'openalex')        contributed = dataSources.includes('openalex');
+      chip.classList.add(contributed ? 'contributed' : 'not-contributed');
+    });
+  }
+
+  function resetChipContributions() {
+    document.querySelectorAll('.source-chip').forEach(chip => {
+      chip.classList.remove('contributed', 'not-contributed');
+    });
   }
 
   function topicLabel(t) {
