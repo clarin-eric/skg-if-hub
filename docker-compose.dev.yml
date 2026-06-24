@@ -1,0 +1,25 @@
+# Dev stack overrides — always used together with docker-compose.yml.
+# Managed via scripts/start-dev.sh (and stop/restart/rebuild variants).
+#
+# Differences from stable:
+#   API port:   8011  (stable: 8001)
+#   Network:    skg-if-hub-dev-net  (stable: skg-if-hub-net)
+#   Volumes:    skg_if_hub_dev_pgdata / skg_if_hub_dev_export  (stable: skg_if_hub_*)
+#   Env file:   .env.dev  (stable: .env)
+
+networks:
+  skg-if-hub-net:
+    external: true
+    name: skg-if-hub-dev-net
+
+services:
+  hub-api:
+    ports:
+      - "8011:8001"
+    env_file: .env.dev
+
+volumes:
+  pgdata:
+    name: skg_if_hub_dev_pgdata
+  export:
+    name: skg_if_hub_dev_export
