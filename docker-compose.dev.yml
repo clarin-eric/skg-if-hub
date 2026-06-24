@@ -14,8 +14,6 @@ networks:
 
 services:
   hub-api:
-    ports:
-      - "8011:8001"
     env_file: .env.dev
 
 volumes:
