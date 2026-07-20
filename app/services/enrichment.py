@@ -24,7 +24,7 @@ the full enrichment pipeline for a single PID:
 
   5. Source OpenAlex enrichment — citation counts and FWCI for the source object,
      queried with ALL DOIs in the expanded pids list (after Scholexplorer may have
-     added more).  All per-DOI results are stored in raw_responses["openalex_per_doi"]
+     added more).  All per-DOI results are stored in raw_responses["_openalex_per_doi"]
      for provenance comparison; the highest citation count is used for `citation_count`.
 
   6. Related object OpenAlex enrichment — citation counts for every Scholexplorer-
@@ -44,6 +44,8 @@ import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
+
+import httpx
 
 from sqlalchemy import cast, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
@@ -94,6 +96,58 @@ class EnrichmentContext:
     openalex_client: "OpenAlexClient"
     # Populated by the scholexplorer source; consumed by the openalex source.
     scholex_target_ids: set[int] = field(default_factory=set)
+    # The enabled_sources set from the request (None = all enabled by default).
+    # Agent resolution sources use this to distinguish "running by default" (check
+    # per-endpoint resolve_agents config) from "explicitly requested by UI" (always run).
+    explicit_sources: set[str] | None = None
+    # Per-source field lists recording what was actually contributed this run.
+    # Saved to raw_responses["_contributions"] after the enrichment transaction commits.
+    contributions: dict[str, list[str]] = field(default_factory=dict)
+
+
+# Mapping from SKG-IF related_products keys (snake_case) to hub relation type strings.
+_RELATED_PRODUCTS_MAP: dict[str, str] = {
+    "cites":              "Cites",
+    "is_supplement_to":   "IsSupplementTo",
+    "is_supplemented_by": "IsSupplementedBy",
+    "references":         "References",
+    "is_new_version_of":  "IsNewVersionOf",
+    "is_part_of":         "IsPartOf",
+    "has_part":           "HasPart",
+    "is_derived_from":    "IsDerivedFrom",
+    "is_source_of":       "IsSourceOf",
+    "is_related_to":      "IsRelatedTo",
+    "is_documented_by":   "IsDocumentedBy",
+    "is_compiled_by":     "IsCompiledBy",
+    "is_variant_form_of": "IsVariantFormOf",
+    "is_obsoleted_by":    "IsObsoletedBy",
+    "is_referenced_by":   "IsReferencedBy",
+}
+
+
+async def _store_related_products(
+    session: AsyncSession, source_obj: DigitalObject, related_products: dict
+) -> None:
+    """Store relationships from a SKG-IF related_products dict.
+
+    Creates a stub DigitalObject (origin='related_product') for each target local_identifier
+    if not already present, and a Relationship row (provenance='source_endpoint').
+    Stubs are excluded from Browse; they become graph nodes only until explicitly enriched.
+    """
+    for relation_key, target_ids in related_products.items():
+        relation_type = _RELATED_PRODUCTS_MAP.get(relation_key, "IsRelatedTo")
+        for target_id in (target_ids or []):
+            if not target_id:
+                continue
+            target_obj = await upsert_digital_object(session, {
+                "pids": [{"type": "local_identifier", "value": target_id}],
+                "object_type": "other",
+                "origin": "related_product",
+                "raw_responses": {},
+            })
+            await upsert_relationship(
+                session, source_obj.id, target_obj.id, relation_type, "source_endpoint"
+            )
 
 
 @dataclass
@@ -113,6 +167,7 @@ class EnrichmentSource:
     order_rank: int
     run: Any            # async (AsyncSession, DigitalObject, EnrichmentContext) -> None
     enabled_by_default: bool = True
+    show_in_ui: bool = True   # False = still runs but is not surfaced as a UI toggle
 
 
 async def lookup_by_pid(session: AsyncSession, pid_type: str, pid_value: str) -> DigitalObject | None:
@@ -179,6 +234,17 @@ async def upsert_digital_object(session: AsyncSession, fields: dict) -> DigitalO
             )
         )
         existing = result.scalar_one_or_none()
+        if not existing and pid_dict.get("type") == "local_identifier" and "origin" in pid_dict:
+            # Backward-compat: records stored before the origin field was introduced don't
+            # have it in their pids array, so the full-dict @> check misses them. Fall back
+            # to a type+value-only lookup so we merge rather than create a duplicate.
+            stripped = {"type": pid_dict["type"], "value": pid_dict["value"]}
+            result = await session.execute(
+                select(DigitalObject).where(
+                    DigitalObject.pids.op("@>")(cast([stripped], JSONB))
+                )
+            )
+            existing = result.scalar_one_or_none()
         if existing:
             break
 
@@ -297,6 +363,7 @@ async def run_enrichment(
     endpoints: list[SKGIFEndpoint] | None = None,
     force: bool = False,
     endpoint_name: str | None = None,
+    local_id: str | None = None,
     entity_type: str | None = None,
     enabled_sources: set[str] | None = None,
 ) -> tuple[DigitalObject, list[tuple[DigitalObject, Relationship]], bool]:
@@ -315,6 +382,8 @@ async def run_enrichment(
         openaire_client:       OpenAIRE Graph API client.
         openalex_client:       OpenAlex client.
         endpoint_name:         Named endpoint to use for Step 2 fetch (bypasses source_endpoint).
+        local_id:              The endpoint's own local_identifier for the record (from the
+                               query UI).  Tried before PID filter when endpoint_name is set.
         entity_type:           Singular entity type hint, e.g. "service", "organisation".
                                Used to select the right client on the named endpoint.
 
@@ -342,32 +411,57 @@ async def run_enrichment(
             return source_obj, related, True
 
         # -- Step 2: Fetch from source endpoint -----------------------------------
+        # Use the caller-supplied local_id, or fall back to the one stored from a
+        # prior enrichment — so force re-enrichment from the browse page also uses it.
+        if not local_id and source_obj and source_obj.source_local_id:
+            local_id = source_obj.source_local_id
+
+        _new_ep_origin: str | None = None  # set below if we create a new record in step 2
         if source_obj is None:
             if endpoint_name and pid_type != "local_identifier":
-                # Explicit endpoint named for a Tier-1 PID: use only that endpoint.
+                # Explicit endpoint named for a Tier-1 PID: fetch from that endpoint only.
+                # Try local_identifier first (endpoint's own key, always reliable), then
+                # fall back to PID filter.  Raise LookupError if neither returns data so
+                # the caller gets HTTP 404 rather than a silent empty stub.
                 named_ep = next((e for e in (endpoints or []) if e.name == endpoint_name), None)
                 category = SINGULAR_TYPE_TO_CATEGORY.get(entity_type or "", "products")
                 field = CLIENT_FIELD_MAP.get(category, "products_client")
                 src_client = getattr(named_ep, field, None) if named_ep else None
 
+                node = None
                 if src_client:
-                    node = await src_client.fetch_by_pid(pid_value, pid_type=pid_type)
-                else:
-                    node = None
+                    if local_id:
+                        try:
+                            node = await src_client.lookup_by_local_identifier(local_id)
+                        except Exception as exc:
+                            logger.debug(
+                                "local_id lookup failed on named endpoint",
+                                extra={"ep": endpoint_name, "local_id": local_id, "error": str(exc)},
+                            )
+                    else:
+                        try:
+                            if pid_type == "handle":
+                                # services endpoints typically don't support identifiers.id filter;
+                                # lookup_by_handle tries identifiers.value with multiple prefixes.
+                                node = await src_client.lookup_by_handle(pid_value)
+                            else:
+                                node = await src_client.fetch_by_pid(pid_value, pid_type=pid_type)
+                        except (httpx.HTTPStatusError, httpx.TimeoutException) as exc:
+                            logger.debug(
+                                "PID filter lookup failed on named endpoint",
+                                extra={"ep": endpoint_name, "pid": pid_value, "error": str(exc)},
+                            )
 
                 if node:
-                    fields = src_client.parse_product(node)
+                    fields = src_client.parse_product(node, endpoint_name=endpoint_name)
                     pid_entry = pid_to_json(pid_type, pid_value)
                     if pid_entry not in fields["pids"]:
                         fields["pids"].append(pid_entry)
                 else:
-                    fields = {
-                        "pids": [pid_to_json(pid_type, pid_value)],
-                        "object_type": None,
-                        "origin": "source_endpoint",
-                        "raw_responses": {},
-                    }
-                fields.setdefault("raw_responses", {})["_source_endpoint_name"] = endpoint_name
+                    raise LookupError(
+                        f"Record not found on endpoint '{endpoint_name}' "
+                        f"({'local_id=' + repr(local_id) if local_id else 'pid=' + repr(pid_value)})"
+                    )
             elif pid_type == "local_identifier":
                 # local_identifier without a named endpoint: probe all configured endpoints.
                 # Each endpoint's client is selected by entity_type hint (or services→products
@@ -413,47 +507,106 @@ async def run_enrichment(
                         break
 
                 if node and matched_client:
-                    fields = matched_client.parse_product(node)
+                    fields = matched_client.parse_product(node, endpoint_name=matched_ep_name)
                     pid_entry = pid_to_json(pid_type, pid_value)
                     if pid_entry not in fields["pids"]:
                         fields["pids"].append(pid_entry)
-                    fields.setdefault("raw_responses", {})["_source_endpoint_name"] = matched_ep_name
                 else:
                     fields = {
                         "pids": [pid_to_json(pid_type, pid_value)],
                         "object_type": entity_type or None,
-                        "origin": "source_endpoint",
+                        "origin": matched_ep_name or "skg_endpoint",
                         "raw_responses": {},
                     }
             else:
-                # Default path: use the configured source endpoint's products_client.
-                src_client = source_endpoint.products_client if source_endpoint else None
-                product_data = await src_client.fetch_by_pid(pid_value, pid_type=pid_type) if src_client else None
-                if product_data:
-                    fields = src_client.parse_product(product_data)
+                # Query ALL configured endpoints that support PID filtering and collect
+                # every match.  Source endpoint goes first; no_filter and requires_filter
+                # endpoints are excluded (they don't support PID-based lookup).
+                # Endpoints that return 400/422/500 don't support this filter syntax
+                # and are silently skipped.
+                probe_endpoints = []
+                if source_endpoint and source_endpoint.products_client:
+                    probe_endpoints.append(source_endpoint)
+                for ep in (endpoints or []):
+                    if (ep is not source_endpoint
+                            and not ep.requires_filter
+                            and not ep.no_filter
+                            and ep.products_client):
+                        probe_endpoints.append(ep)
+
+                matches: list[tuple] = []
+                for ep in probe_endpoints:
+                    try:
+                        data = await ep.products_client.fetch_by_pid(pid_value, pid_type=pid_type)
+                    except httpx.HTTPStatusError as exc:
+                        if exc.response.status_code in (400, 422, 500):
+                            logger.debug(
+                                "Endpoint does not support PID filter — skipping",
+                                extra={"ep": ep.name, "status": exc.response.status_code},
+                            )
+                            continue
+                        raise
+                    except httpx.TimeoutException:
+                        logger.debug(
+                            "Endpoint timed out on PID filter — skipping",
+                            extra={"ep": ep.name},
+                        )
+                        continue
+                    if data:
+                        matches.append((ep, data))
+
+                if matches:
+                    primary_ep, primary_node = matches[0]
+                    fields = primary_ep.products_client.parse_product(primary_node, endpoint_name=primary_ep.name)
                     pid_entry = pid_to_json(pid_type, pid_value)
                     if pid_entry not in fields["pids"]:
                         fields["pids"].append(pid_entry)
+                    # Additional endpoints: merge PIDs and store raw data under endpoint name.
+                    for ep, node in matches[1:]:
+                        fields["raw_responses"][ep.name] = node
+                        extra = ep.products_client.parse_product(node, endpoint_name=ep.name)
+                        fields["pids"] = _merge_pids(fields["pids"], extra["pids"])
+                        logger.info(
+                            "Additional SKG-IF endpoint contributed data",
+                            extra={"ep": ep.name, "pid": pid_value},
+                        )
                 else:
                     fields = {
                         "pids": [pid_to_json(pid_type, pid_value)],
                         "object_type": None,
-                        "origin": "source_endpoint",
+                        "origin": "skg_endpoint",
                         "raw_responses": {},
                     }
-                # Store which named endpoint contributed this record.
-                if source_endpoint:
-                    fields.setdefault("raw_responses", {})["_source_endpoint_name"] = source_endpoint.name
+            _new_ep_origin = fields["origin"]
             source_obj = await upsert_digital_object(session, fields)
+            related_products = fields.get("related_products") or {}
+            if related_products:
+                await _store_related_products(session, source_obj, related_products)
 
-        # Promote origin to 'source_endpoint' when the user explicitly enriches an
-        # object that was previously stored as a related entity (e.g. origin='query_endpoint').
-        # This makes it appear in the browse window.
-        if source_obj.origin != "source_endpoint":
+        # Persist the local_id from this call as a fallback for future re-enrichment.
+        # parse_product already sets source_local_id from the node's own local_identifier;
+        # this only fires when the fetched node didn't carry one.
+        if local_id and not source_obj.source_local_id:
             await session.execute(
                 update(DigitalObject)
                 .where(DigitalObject.id == source_obj.id)
-                .values(origin="source_endpoint")
+                .values(source_local_id=local_id)
+            )
+            await session.flush()
+            await session.refresh(source_obj)
+
+        # When a user explicitly enriches an object that was previously stored as a
+        # related/discovered entity, update its origin to reflect the enrichment source.
+        # Discovery origins are overwritten; endpoint-name origins are left as-is.
+        _DISCOVERY_ORIGINS = {
+            "scholexplorer", "openaire", "openalex", "query_endpoint",
+            "agent_resolution", "endpoint_ingest", "related_product",
+        }
+        if source_obj.origin in _DISCOVERY_ORIGINS:
+            await session.execute(
+                update(DigitalObject)
+                .where(DigitalObject.id == source_obj.id)
+                .values(origin=_new_ep_origin or "skg_endpoint")
             )
             await session.flush()
             await session.refresh(source_obj)
@@ -496,6 +649,7 @@ async def run_enrichment(
             scholexplorer_client=scholexplorer_client,
             openaire_client=openaire_client,
             openalex_client=openalex_client,
+            explicit_sources=enabled_sources,
         )
         for source in _applicable_sources(source_obj, enabled_sources):
             logger.debug(
@@ -510,6 +664,19 @@ async def run_enrichment(
                     "Enrichment source failed",
                     extra={"source": source.name, "object_id": source_obj.id, "error": str(exc)},
                 )
+
+        # Persist per-source contribution tracking so the UI can show what each source
+        # actually contributed this run (dynamic tooltip content).
+        if ctx.contributions:
+            raw = dict(source_obj.raw_responses or {})
+            raw["_contributions"] = ctx.contributions
+            await session.execute(
+                update(DigitalObject)
+                .where(DigitalObject.id == source_obj.id)
+                .values(raw_responses=raw)
+            )
+            await session.flush()
+            await session.refresh(source_obj)
 
     # Transaction committed -- reload the source object and its relationships.
     await session.refresh(source_obj)
@@ -833,6 +1000,7 @@ async def _resolve_agents(
     session: AsyncSession,
     source_obj: DigitalObject,
     person_clients: list[SKGIFQueryClient] | None = None,
+    envelope_endpoint: str | None = None,
 ) -> None:
     """Resolve Person agents from the source object's creators JSONB field.
 
@@ -877,12 +1045,17 @@ async def _resolve_agents(
                 or None
             )
 
+        raw: dict = {}
+        if envelope_endpoint and creator:
+            raw[envelope_endpoint] = creator
+        if node:
+            raw["query_endpoint"] = node
         person_obj = await upsert_digital_object(session, {
             "pids": [{"type": "orcid", "value": orcid}],
             "object_type": "person",
             "title": name,
             "origin": "agent_resolution",
-            "raw_responses": {"query_endpoint": node} if node else {},
+            "raw_responses": raw,
         })
         await upsert_relationship(
             session, source_obj.id, person_obj.id, "HasContributor", "agent_resolution"
@@ -932,7 +1105,7 @@ async def _load_relationships(
 
 async def _enrich_source_with_openaire(
     session: AsyncSession, obj: DigitalObject, client: OpenAIREClient
-) -> None:
+) -> list[str] | None:
     """Query OpenAIRE by DOI, merge extra PIDs, dedup ID, and metadata into the source object.
 
     Tries each DOI in the object's pids list and stops at the first successful hit.
@@ -952,6 +1125,16 @@ async def _enrich_source_with_openaire(
             continue
 
         updates = client.parse_product(product)
+
+        # Record which fields were actually found in this response.
+        _found: list[str] = []
+        if updates.get("creators"):     _found.append("creators")
+        if updates.get("topics"):       _found.append("topics")
+        if updates.get("keywords"):     _found.append("keywords")
+        if updates.get("projects"):     _found.append("projects")
+        if updates.get("access"):       _found.append("access")
+        if updates.get("pids"):         _found.append("additional PIDs")
+        if updates.get("external_ids"): _found.append("dedup ID")
 
         # Merge PIDs and external_ids rather than overwriting.
         updates["pids"] = _merge_pids(obj.pids or [], updates.get("pids", []))
@@ -994,7 +1177,7 @@ async def _enrich_source_with_openaire(
         )
         await session.flush()
         await session.refresh(obj)
-        return  # stop at first DOI that returns a result
+        return _found  # stop at first DOI that returns a result
 
 
 async def _enrich_openalex(
@@ -1006,9 +1189,9 @@ async def _enrich_openalex(
     OpenAlex may only index some of them, and different DOIs can have different
     citation counts.  We try every DOI and:
     - Keep the result with the highest citation count for `citation_count` / `fwci`.
-    - Store ALL per-DOI results in raw_responses["openalex_per_doi"] so the user
+    - Store ALL per-DOI results in raw_responses["_openalex_per_doi"] so the user
       can compare citation counts across DOIs (provenance transparency).
-    - Record which DOI produced the winning result in raw_responses["openalex_best_doi"].
+    - Record which DOI produced the winning result in raw_responses["_openalex_best_doi"].
     """
     best_work: dict | None = None
     best_citations: int = -1
@@ -1034,14 +1217,17 @@ async def _enrich_openalex(
             )
 
     if not best_work:
-        return
+        return None
 
     updates = client.parse_work(best_work)
+    _found: list[str] = []
+    if updates.get("citation_count") is not None: _found.append("citation count")
+    if updates.get("fwci") is not None:           _found.append("FWCI")
     merged_raw = {
         **(obj.raw_responses or {}),
         "openalex": best_work,
-        "openalex_per_doi": per_doi_results,
-        "openalex_best_doi": best_doi,
+        "_openalex_per_doi": per_doi_results,
+        "_openalex_best_doi": best_doi,
     }
     updates["raw_responses"] = merged_raw
     # Merge external_ids so the openalex entry doesn't overwrite existing entries
@@ -1052,6 +1238,7 @@ async def _enrich_openalex(
     await session.execute(
         update(DigitalObject).where(DigitalObject.id == obj.id).values(**updates)
     )
+    return _found
 
 
 def _get_all_dois(obj: DigitalObject) -> list[str]:
@@ -1113,18 +1300,23 @@ def _merge_creators(
 ) -> list[dict] | None:
     """Union two creator lists, deduplicating by ORCID first, then by name.
 
-    Preserves all existing entries.  Incoming entries are appended only if they
-    introduce a new ORCID or a new name not already present.  This prevents
-    OpenAIRE authors from overwriting source-endpoint contributors while still
-    adding any new people or ORCIDs discovered through OpenAIRE.
+    SKG-IF contribution objects (entity_type="contributor", no name/orcid) are
+    treated as nameless stubs.  If all existing entries are stubs, incoming fully
+    replaces them — OpenAIRE's named list is always more useful for display.
+    If some existing entries do have names/ORCIDs, they are preserved and incoming
+    entries are appended only when they introduce a new ORCID or name.
     """
     if not incoming:
         return existing
     if not existing:
         return incoming
-    seen_orcids: set[str] = {c["orcid"] for c in existing if c.get("orcid")}
-    seen_names: set[str] = {c.get("name", "").lower() for c in existing}
-    merged = list(existing)
+    # Filter stubs (SKG-IF contribution objects with no displayable identity).
+    named_existing = [c for c in existing if c.get("name") or c.get("orcid")]
+    if not named_existing:
+        return incoming
+    seen_orcids: set[str] = {c["orcid"] for c in named_existing if c.get("orcid")}
+    seen_names: set[str] = {c.get("name", "").lower() for c in named_existing}
+    merged = list(named_existing)
     for c in incoming:
         orcid = c.get("orcid")
         name = c.get("name", "").lower()
@@ -1158,9 +1350,10 @@ def _type_quality(t: str | None) -> int:
     """Return a quality rank for an object_type value.
 
     Used to prevent downgrading a specific type to a vaguer one during upsert.
-    A higher rank wins: specific types (2) > "other" (1) > None/unknown (0).
+    A higher rank wins: specific types (2) > "other" (1) > None/unknown/non-standard (0).
+    "product" is treated as non-standard (rank 0) so it gets upgraded to a valid SKG-IF type.
     """
-    if t is None or t == "unknown":
+    if t is None or t in ("unknown", "product"):
         return 0
     if t == "other":
         return 1
@@ -1168,25 +1361,34 @@ def _type_quality(t: str | None) -> int:
 
 
 def _merge_pids(existing: list[dict], incoming: list[dict]) -> list[dict]:
-    """Union two PID lists, deduplicating appropriately per tier.
+    """Union two PID lists, deduplicating by scope.
 
-    Tier 1/2 PIDs: dedup key is (type, value).  Type is lowercased so PIDs from
+    global-scope PIDs: dedup key is (type, value).  Type is lowercased so PIDs from
     different ingestion paths (e.g. "DOI" vs "doi") are treated as identical.
 
-    Tier 3 (local_identifier): dedup key is (type, value, origin) — same IRI from
-    two endpoints is two distinct entities.  The ``origin`` field is preserved.
+    local-scope PIDs (local_identifier): dedup key is (type, value, origin) — same
+    IRI from two endpoints is two distinct entities.  The ``origin`` field is preserved.
+
+    Unregistered type strings are treated as global (preserves old behaviour for
+    pass-through scheme names that arrive from external APIs).
 
     Preserves ordering: existing PIDs come first, new ones are appended.
     """
+    from app.schemas.pid import get_scheme
+
+    def _is_local(t: str) -> bool:
+        scheme = get_scheme(t)
+        return scheme is not None and scheme.scope == "local"
+
     def _normalise(p: dict) -> dict:
         t = p["type"].lower()
-        if t == "local_identifier":
+        if _is_local(t):
             return {"type": t, "value": p["value"], "origin": p.get("origin", "")}
         return {"type": t, "value": p["value"]}
 
     def _key(p: dict) -> tuple:
         t = p["type"].lower()
-        if t == "local_identifier":
+        if _is_local(t):
             return (t, p["value"], p.get("origin", ""))
         return (t, p["value"])
 
@@ -1226,21 +1428,77 @@ async def _run_openaire(
     session: AsyncSession, obj: DigitalObject, ctx: EnrichmentContext
 ) -> None:
     """Enrich with OpenAIRE Graph API (PIDs, ORCIDs, projects, access)."""
-    await _enrich_source_with_openaire(session, obj, ctx.openaire_client)
+    found = await _enrich_source_with_openaire(session, obj, ctx.openaire_client)
+    if found:
+        ctx.contributions["openaire"] = found
+
+
+def _agents_enabled(obj: DigitalObject, ctx: EnrichmentContext, source_name: str) -> bool:
+    """Return True if agent resolution should run for this object.
+
+    Explicit UI selection (sources=agent_resolution or sources=org_resolution) overrides
+    the per-endpoint resolve_agents config flag.  When running by default (explicit_sources
+    is None, meaning all sources), only proceed for endpoints that opted in.
+    """
+    if ctx.explicit_sources is not None and source_name in ctx.explicit_sources:
+        return True
+    endpoint = next((ep for ep in ctx.endpoints if ep.name == obj.origin), None)
+    return endpoint is not None and endpoint.resolve_agents
 
 
 async def _run_agent_resolution(
     session: AsyncSession, obj: DigitalObject, ctx: EnrichmentContext
 ) -> None:
     """Resolve Person entities from creator ORCIDs via configured SKG-IF endpoints."""
+    if not _agents_enabled(obj, ctx, "agent_resolution"):
+        return
     person_clients = [ep.person_client for ep in ctx.endpoints if ep.person_client]
-    await _resolve_agents(session, obj, person_clients=person_clients)
+    await _resolve_agents(session, obj, person_clients=person_clients, envelope_endpoint=obj.origin)
+
+
+async def _run_org_resolution(
+    session: AsyncSession, obj: DigitalObject, ctx: EnrichmentContext
+) -> None:
+    """Resolve Organisation entities from relevant_organisations ROR identifiers.
+
+    Reads the relevant_organisations list from the raw endpoint node stored under
+    obj.origin in raw_responses.  For each entry that carries a ROR identifier,
+    upserts an Organisation DigitalObject and a HasOrganisation relationship.
+    Entries without a ROR are skipped — no stable cross-source dedup key.
+    """
+    if not _agents_enabled(obj, ctx, "org_resolution"):
+        return
+    ep_node = (obj.raw_responses or {}).get(obj.origin or "", {}) or {}
+    relevant_orgs = ep_node.get("relevant_organisations") or []
+    for org_entry in relevant_orgs:
+        if not isinstance(org_entry, dict):
+            continue
+        pids = _node_identifiers_to_pids(org_entry)
+        ror_pids = [p for p in pids if p["type"] == "ror"]
+        if not ror_pids:
+            continue  # no stable dedup key
+        name = org_entry.get("name")
+        org_obj = await upsert_digital_object(session, {
+            "pids": pids,
+            "object_type": "organisation",
+            "title": name,
+            "origin": "agent_resolution",
+            "raw_responses": {obj.origin: org_entry} if obj.origin else {},
+        })
+        await upsert_relationship(
+            session, obj.id, org_obj.id, "HasOrganisation", "agent_resolution"
+        )
+        logger.info(
+            "Resolved organisation link",
+            extra={"source_id": obj.id, "org_id": org_obj.id, "ror": ror_pids[0]["value"]},
+        )
 
 
 async def _run_scholexplorer(
     session: AsyncSession, obj: DigitalObject, ctx: EnrichmentContext
 ) -> None:
     """Discover dataset↔publication links via Scholexplorer for all DOIs."""
+    _before = len(ctx.scholex_target_ids)
     for doi in _get_all_dois(obj):
         links = await ctx.scholexplorer_client.find_links(doi)
         logger.info(
@@ -1264,6 +1522,9 @@ async def _run_scholexplorer(
                     "process_link failed",
                     extra={"error": str(exc), "doi": doi},
                 )
+    _n = len(ctx.scholex_target_ids) - _before
+    if _n:
+        ctx.contributions["scholexplorer"] = [f"{_n} related product link{'s' if _n != 1 else ''}"]
 
 
 async def _run_openalex(
@@ -1272,7 +1533,9 @@ async def _run_openalex(
     """Fetch OpenAlex citation metrics for the source and Scholexplorer-discovered objects."""
     if _get_all_dois(obj):
         try:
-            await _enrich_openalex(session, obj, ctx.openalex_client)
+            found = await _enrich_openalex(session, obj, ctx.openalex_client)
+            if found:
+                ctx.contributions["openalex"] = found
         except Exception as exc:
             logger.warning(
                 "Enrichment sub-task failed",
@@ -1311,6 +1574,7 @@ ENRICHMENT_SOURCES: list[EnrichmentSource] = [
         requires_pid=None,
         order_rank=5,
         run=_run_service_links,
+        show_in_ui=False,
     ),
     EnrichmentSource(
         name="openaire",
@@ -1324,11 +1588,20 @@ ENRICHMENT_SOURCES: list[EnrichmentSource] = [
     EnrichmentSource(
         name="agent_resolution",
         kind="skgif",
-        description="Resolve Person entities from creator ORCIDs via configured SKG-IF endpoints",
+        description="Resolve Person entities from creator ORCIDs (controlled by resolve_agents per endpoint)",
         applies_to=frozenset(),
         requires_pid=None,
         order_rank=15,
         run=_run_agent_resolution,
+    ),
+    EnrichmentSource(
+        name="org_resolution",
+        kind="skgif",
+        description="Resolve Organisation entities from relevant_organisations ROR identifiers (controlled by resolve_agents per endpoint)",
+        applies_to=frozenset(),
+        requires_pid=None,
+        order_rank=16,
+        run=_run_org_resolution,
     ),
     EnrichmentSource(
         name="scholexplorer",

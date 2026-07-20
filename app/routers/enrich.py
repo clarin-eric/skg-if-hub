@@ -39,6 +39,10 @@ async def enrich(
     force: bool = False,
     cache_only: bool = False,
     endpoint: str | None = Query(default=None, description="Named endpoint for source fetch"),
+    local_id: str | None = Query(
+        default=None,
+        description="local_identifier from the query result; used as the primary fetch key on the named endpoint",
+    ),
     entity_type: str | None = Query(
         default=None,
         description="Singular entity type hint, e.g. 'service', 'organisation', 'dataset'",
@@ -103,9 +107,12 @@ async def enrich(
             endpoints=request.app.state.endpoints,
             force=force,
             endpoint_name=endpoint,
+            local_id=local_id,
             entity_type=entity_type,
             enabled_sources=set(sources) if sources else None,
         )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         logger.error("Enrichment failed for PID %s: %s", pid_value, exc, exc_info=True)
         raise HTTPException(status_code=502, detail=f"Enrichment failed: {exc}") from exc

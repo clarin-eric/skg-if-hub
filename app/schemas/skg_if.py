@@ -71,7 +71,12 @@ def build_json_ld(
     """
     graph = []
 
-    source_node = _build_research_product(source)
+    # Derive which external sources actually contributed to the source object.
+    # Scholexplorer only writes to relationship/target records, never to the source
+    # object's raw_responses, so we detect its contribution from the relationship list.
+    has_scholexplorer = any(rel.provenance == "scholexplorer" for _, rel in related)
+
+    source_node = _build_research_product(source, has_scholexplorer=has_scholexplorer)
 
     # Group relationship targets by predicate so we can emit arrays:
     # e.g. `"cites": [{"@id": "..."}, {"@id": "..."}, ...]`
@@ -103,7 +108,7 @@ def build_json_ld(
     }
 
 
-def _build_research_product(obj: DigitalObject) -> dict:
+def _build_research_product(obj: DigitalObject, *, has_scholexplorer: bool = False) -> dict:
     """Build a single ResearchProduct node dict from a DigitalObject.
 
     Only includes fields that have non-None values to keep responses clean.
@@ -151,12 +156,26 @@ def _build_research_product(obj: DigitalObject) -> dict:
             if val:
                 node[field] = val
 
-    node["_mess"] = _build_mess_provenance(obj)
+    # For records fetched directly from named endpoints (e.g. "openaire-beta", "cessda"),
+    # the full raw node is stored under the endpoint name in raw_responses.  Promote
+    # relevant_organisations and descriptions when they are absent from the node so far
+    # (no dedicated DB column for these on research products).
+    _EP_PIPELINE_KEYS = frozenset({
+        "source_endpoint", "openaire", "scholexplorer", "openalex", "query_endpoint"
+    })
+    for _ep_key, _ep_node in (obj.raw_responses or {}).items():
+        if _ep_key.startswith("_") or _ep_key in _EP_PIPELINE_KEYS or not isinstance(_ep_node, dict):
+            continue
+        for _ep_field in ("relevant_organisations", "descriptions"):
+            if _ep_field not in node and _ep_node.get(_ep_field):
+                node[_ep_field] = _ep_node[_ep_field]
+
+    node["_mess"] = _build_mess_provenance(obj, has_scholexplorer=has_scholexplorer)
 
     return node
 
 
-def _build_mess_provenance(obj: DigitalObject) -> dict:
+def _build_mess_provenance(obj: DigitalObject, *, has_scholexplorer: bool = False) -> dict:
     """Build a provenance metadata block for a DigitalObject.
 
     Derives provenance from `raw_responses` keys and `origin` so consumers can
@@ -167,22 +186,38 @@ def _build_mess_provenance(obj: DigitalObject) -> dict:
 
     # Determine which sources contributed data to this object.
     # Use the actual endpoint name when available so the UI can display it directly.
+    # Keys starting with "_" are internal metadata; the fixed keys below are pipeline stages.
+    # Any other key is an endpoint name written by ingest.py (e.g. "FSSDA", "skg-if-service-api").
+    _PIPELINE_KEYS = {"source_endpoint", "openaire", "scholexplorer", "openalex", "query_endpoint"}
+    _seen: set[str] = set()
     data_sources: list[str] = []
+
+    def _add_source(name: str) -> None:
+        if name not in _seen:
+            _seen.add(name)
+            data_sources.append(name)
+
+    # Named endpoint records from ingest come first (they are the primary SKG-IF source).
+    for key in raw:
+        if not key.startswith("_") and key not in _PIPELINE_KEYS:
+            _add_source(key)
     if "source_endpoint" in raw:
-        data_sources.append(raw.get("_source_endpoint_name") or "source_endpoint")
+        _add_source(raw.get("_source_endpoint_name") or "source_endpoint")
     if "openaire" in raw:
-        data_sources.append("openaire")
-    if "scholexplorer" in raw:
-        data_sources.append("scholexplorer")
+        _add_source("openaire")
+    if has_scholexplorer or "scholexplorer" in raw:
+        _add_source("scholexplorer")
     if "openalex" in raw:
-        data_sources.append("openalex")
+        _add_source("openalex")
     if "query_endpoint" in raw:
-        data_sources.append(raw.get("_query_endpoint_name") or "query_endpoint")
+        _add_source(raw.get("_query_endpoint_name") or "query_endpoint")
 
     provenance: dict = {
         "origin": obj.origin,
         "data_sources": data_sources,
     }
+    if raw.get("_contributions"):
+        provenance["contributions"] = raw["_contributions"]
     if raw.get("_source_endpoint_name"):
         provenance["source_endpoint_name"] = raw["_source_endpoint_name"]
     if raw.get("_query_endpoint_name"):
@@ -199,10 +234,10 @@ def _build_mess_provenance(obj: DigitalObject) -> dict:
     # so the user can compare citation numbers across different DOIs.
     if obj.citation_count is not None:
         provenance["citation_count_source"] = "openalex"
-        best_doi = raw.get("openalex_best_doi")
+        best_doi = raw.get("_openalex_best_doi")
         if best_doi:
             provenance["citation_count_doi"] = best_doi
-        per_doi = raw.get("openalex_per_doi")
+        per_doi = raw.get("_openalex_per_doi")
         if per_doi:
             provenance["citation_count_per_doi"] = {
                 doi: r.get("cited_by_count")
@@ -219,17 +254,18 @@ def _build_mess_provenance(obj: DigitalObject) -> dict:
     # the full lists themselves.  Only included when the relevant ID/DOI is present.
     source_links: dict = {}
 
-    # Use the first DOI in pids for Scholexplorer links (both directions).
-    first_doi = next(
-        (p["value"] for p in (obj.pids or []) if p.get("type") == "doi"), None
-    )
-    if first_doi:
-        source_links["scholexplorer_as_source"] = (
-            f"https://api-beta.scholexplorer.openaire.eu/v3/Links?sourcePid={first_doi}"
+    # Only include Scholexplorer links when the enrichment pipeline actually found data.
+    if has_scholexplorer or "scholexplorer" in raw:
+        first_doi = next(
+            (p["value"] for p in (obj.pids or []) if p.get("type") == "doi"), None
         )
-        source_links["scholexplorer_as_target"] = (
-            f"https://api-beta.scholexplorer.openaire.eu/v3/Links?targetPid={first_doi}"
-        )
+        if first_doi:
+            source_links["scholexplorer_as_source"] = (
+                f"https://api-beta.scholexplorer.openaire.eu/v3/Links?sourcePid={first_doi}"
+            )
+            source_links["scholexplorer_as_target"] = (
+                f"https://api-beta.scholexplorer.openaire.eu/v3/Links?targetPid={first_doi}"
+            )
 
     openalex_id = _get_external_id(obj, "openalex")
     if openalex_id:
@@ -302,13 +338,19 @@ def _relation_type_to_predicate(relation_type: str) -> str:
     mapping = {
         "Cites": "cites",
         "IsSupplementTo": "isSupplementTo",
+        "IsSupplementedBy": "isSupplementedBy",
         "IsRelatedTo": "isRelatedTo",
         "References": "references",
+        "IsReferencedBy": "isReferencedBy",
         "IsNewVersionOf": "isNewVersionOf",
         "IsPartOf": "isPartOf",
         "HasPart": "hasPart",
         "IsDerivedFrom": "isDerivedFrom",
         "IsSourceOf": "isSourceOf",
+        "IsDocumentedBy": "isDocumentedBy",
+        "IsCompiledBy": "isCompiledBy",
+        "IsVariantFormOf": "isVariantFormOf",
+        "IsObsoletedBy": "isObsoletedBy",
         "HasOrganisation":           "hasOrganisation",
         "HasHostingOrganisation":    "hasHostingOrganisation",
         "HasResearchInfrastructure": "isPartOfResearchInfrastructure",

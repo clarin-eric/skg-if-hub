@@ -63,6 +63,9 @@ class EndpointInfo(BaseModel):
     name: str
     entity_types: list[str]
     requires_filter: bool = False
+    no_filter: bool = False
+    docs_url: str | None = None
+    resolve_agents: bool = False
 
 
 class QueryResult(BaseModel):
@@ -106,7 +109,8 @@ def _parse_node(node: dict) -> QueryResult:
     - Research-product nodes (products): `titles` dict + `contributors`
     - Service nodes (ext-srv-style): flat `name` string + `descriptions` dict
     """
-    # Flat `name` field (ext-srv API) takes priority; fall back to `titles` dict.
+    # Flat `name` field (ext-srv API) takes priority; fall back to `titles` dict,
+    # then `labels` dict (SKG-IF topics use labels: {"en": "...", "fr": "..."}).
     title: str | None = node.get("name") or node.get("title")
     if title is None:
         titles_raw = node.get("titles", {})
@@ -120,6 +124,15 @@ def _parse_node(node: dict) -> QueryResult:
                 for v in titles_raw.values():
                     title = v[0] if isinstance(v, list) else v
                     break
+    if title is None:
+        labels_raw = node.get("labels", {})
+        if isinstance(labels_raw, dict):
+            for lang in ("en", "eng"):
+                if labels_raw.get(lang):
+                    title = labels_raw[lang]
+                    break
+            if title is None:
+                title = next(iter(labels_raw.values()), None)
 
     source_local_id = node.get("local_identifier") or node.get("localIdentifier")
 
@@ -139,20 +152,30 @@ def _parse_node(node: dict) -> QueryResult:
         description = node.get("description")
 
     # Keywords: srv_keywords list (ext-srv) or keywords list (products).
-    keywords = node.get("srv_keywords") or node.get("keywords") or []
+    keywords_raw = node.get("srv_keywords") or node.get("keywords") or []
+    keywords = [k for k in keywords_raw if isinstance(k, str)] if isinstance(keywords_raw, list) else []
+
+    # Guard list[dict] fields against endpoints that return strings or other types in these lists.
+    identifiers = [i for i in (node.get("identifiers") or []) if isinstance(i, dict)]
+    contributors = [c for c in (node.get("contributors") or []) if isinstance(c, dict)]
+    topics = [t for t in (node.get("topics") or []) if isinstance(t, dict)]
+    access_raw = node.get("access")
+    access = access_raw if isinstance(access_raw, dict) else None
+
+    pub_date = node.get("dateIssued") or node.get("publicationDate")
 
     return QueryResult(
         id=node.get("@id"),
         title=title,
         type=node.get("entity_type") or node.get("type"),
-        publication_date=node.get("dateIssued") or node.get("publicationDate"),
-        identifiers=node.get("identifiers", []),
-        contributors=node.get("contributors", []),
-        keywords=keywords if isinstance(keywords, list) else [],
-        topics=node.get("topics", []) or [],
-        access=node.get("access"),
-        source_local_id=source_local_id,
-        website=node.get("website"),
+        publication_date=str(pub_date) if pub_date is not None else None,
+        identifiers=identifiers,
+        contributors=contributors,
+        keywords=keywords,
+        topics=topics,
+        access=access,
+        source_local_id=str(source_local_id) if source_local_id is not None else None,
+        website=str(node["website"]) if node.get("website") is not None else None,
         description=description,
         raw=node,
     )
@@ -173,6 +196,9 @@ async def list_endpoints(request: Request) -> list[EndpointInfo]:
                 if getattr(ep, _ENTITY_TYPE_CLIENTS[etype]) is not None
             ],
             requires_filter=ep.requires_filter,
+            no_filter=ep.no_filter,
+            docs_url=ep.docs_url,
+            resolve_agents=ep.resolve_agents,
         )
         for ep in request.app.state.endpoints
     ]
@@ -193,6 +219,8 @@ async def list_sources(
     """
     result = []
     for source in sorted(ENRICHMENT_SOURCES, key=lambda s: s.order_rank):
+        if not source.show_in_ui:
+            continue
         if entity_type and source.applies_to and entity_type not in source.applies_to:
             continue
         result.append(EnrichmentSourceInfo(
@@ -276,6 +304,12 @@ async def query_skg_if(
             detail=f"Endpoint '{ep.name}' does not serve entity type '{entity_type}'",
         )
 
+    if ep.no_filter and (keyword or filter):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Endpoint '{ep.name}' does not support keyword or filter search — use bare listing only",
+        )
+
     try:
         data = await client.search(
             keyword=keyword,
@@ -287,7 +321,11 @@ async def query_skg_if(
         logger.error("SKG-IF query failed: %s", exc, exc_info=True)
         raise HTTPException(status_code=502, detail=f"Query endpoint error: {exc}") from exc
 
-    results = [_parse_node(n) for n in data["results"]]
+    try:
+        results = [_parse_node(n) for n in data["results"]]
+    except Exception as exc:
+        logger.error("Failed to parse response from '%s': %s", ep.name, exc, exc_info=True)
+        raise HTTPException(status_code=502, detail=f"Failed to parse response from '{ep.name}': {exc}") from exc
 
     logger.info(
         "SKG-IF query served",

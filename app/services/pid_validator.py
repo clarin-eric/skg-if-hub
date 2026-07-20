@@ -13,9 +13,9 @@ Typical usage:
 
 from app.schemas.pid import SCHEME_REGISTRY, detect_pid_type, normalise_pid
 
-# Human-readable list of all detectable (Tier 1) types for error messages.
+# Human-readable list of all enrich-accepted types for error messages.
 _ACCEPTED_TYPES = ", ".join(
-    s.name.upper() for s in SCHEME_REGISTRY.values() if s.tier == 1
+    s.name.upper() for s in SCHEME_REGISTRY.values() if s.enrich_accepted
 )
 
 
@@ -48,7 +48,7 @@ def validate_and_normalise(raw_pid: str) -> tuple[str, str]:
             f"Unrecognised identifier: '{raw_pid}'. "
             f"Accepted types: {_ACCEPTED_TYPES}."
         )
-    return pid_type, normalise_pid(raw_pid)
+    return pid_type, normalise_pid(raw_pid, scheme_name=pid_type)
 
 
 def pid_to_json(pid_type: str, value: str) -> dict:

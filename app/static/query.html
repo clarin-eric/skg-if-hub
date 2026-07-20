@@ -24,15 +24,13 @@
     header {
       background: var(--blue);
       color: #fff;
-      padding: 16px 24px;
-      display: flex;
-      align-items: center;
-      gap: 12px;
+      padding: 10px 380px 10px 24px;
+      position: relative;
     }
-    header h1 { font-size: 1.2rem; font-weight: 700; letter-spacing: 0.02em; }
-    header span { font-size: 0.85rem; opacity: 0.8; }
-    nav { display: flex; gap: 12px; margin-left: auto; }
-    nav a { color: rgba(255,255,255,0.85); text-decoration: none; font-size: 0.85rem; padding: 4px 10px; border-radius: 4px; }
+    .header-brand h1 { font-size: 1.2rem; font-weight: 700; letter-spacing: 0.02em; }
+    .header-brand span { font-size: 0.85rem; opacity: 0.8; }
+    nav { position: fixed; top: 14px; right: 24px; display: flex; gap: 4px; z-index: 100; }
+    nav a { color: rgba(255,255,255,0.85); text-decoration: none; font-size: 0.85rem; padding: 4px 10px; border-radius: 4px; white-space: nowrap; }
     nav a:hover, nav a.active { background: rgba(255,255,255,0.2); color: #fff; }
 
     .toolbar {
@@ -65,6 +63,8 @@
       max-width: 200px;
     }
     .toolbar select:focus { outline: 2px solid var(--blue); border-color: transparent; }
+    .docs-link { font-size: 0.82rem; color: var(--blue); text-decoration: none; white-space: nowrap; opacity: 0.8; }
+    .docs-link:hover { opacity: 1; text-decoration: underline; }
     .toolbar button {
       padding: 8px 20px;
       background: var(--blue);
@@ -291,14 +291,17 @@
 <body>
 
 <header>
-  <h1>SKG-IF Hub</h1>
-  <span>SKG-IF Knowledge Graph Hub &nbsp;<span style="background:#e67e22;color:#fff;font-size:0.7rem;padding:2px 7px;border-radius:10px;vertical-align:middle;font-weight:600;letter-spacing:0.03em">dev. version</span></span>
+  <div class="header-brand">
+    <h1 id="service-name">SKG-IF Hub</h1>
+    <span>SKG-IF Knowledge Graph Hub</span>
+  </div>
   <nav>
     <a href="browse.html">Browse</a>
     <a href="index.html">Enrich</a>
     <a href="query.html" class="active">Query</a>
     <a href="sparql.html">SPARQL</a>
     <a href="graph.html">Graph</a>
+    <a href="config.html">Config</a>
   </nav>
 </header>
 
@@ -316,6 +319,8 @@
   <button id="search-btn" onclick="doSearch(1)">Search</button>
   <div class="toolbar-sep"></div>
   <span class="filter-toggle" onclick="toggleFilter()">Advanced filter</span>
+  <div class="toolbar-sep" id="docs-sep" style="display:none"></div>
+  <a id="docs-link" class="docs-link" href="#" target="_blank" rel="noopener" style="display:none" title="Open API documentation">API docs ↗</a>
   <div class="filter-row" id="filter-row">
     <label for="filter-input">filter=</label>
     <input id="filter-input" type="text" placeholder="e.g. cf.search.name:translation,source:elg" />
@@ -339,6 +344,13 @@
 </div>
 
 <script>
+  fetch('/api/config').then(r => r.json()).then(cfg => {
+    if (cfg.service_name) {
+      document.getElementById('service-name').textContent = cfg.service_name;
+      document.title = cfg.service_name + ' — Query';
+    }
+  }).catch(() => {});
+
   const keywordInput    = document.getElementById('keyword-input');
   const filterInput     = document.getElementById('filter-input');
   const searchBtn       = document.getElementById('search-btn');
@@ -371,6 +383,7 @@
     'skg-if-service-api':'Service API',
     'teslaRIS':          'TeslaRIS',
     'openaire-beta':     'OpenAIRE (Beta)',
+    'opencitations':     'OpenCitations',
   };
 
   function formatEndpointLabel(name) {
@@ -401,16 +414,20 @@
       }
 
       endpoints.forEach(ep => {
-        endpointMeta[ep.name] = { entity_types: ep.entity_types, requires_filter: ep.requires_filter };
+        endpointMeta[ep.name] = { entity_types: ep.entity_types, requires_filter: ep.requires_filter, no_filter: ep.no_filter, docs_url: ep.docs_url };
         const opt = document.createElement('option');
         opt.value = ep.name;
         opt.textContent = formatEndpointLabel(ep.name);
         endpointSelect.appendChild(opt);
       });
 
-      currentEndpoint = endpoints[0].name;
+      const savedEndpoint = localStorage.getItem('query_endpoint');
+      const savedEp = savedEndpoint && endpoints.find(e => e.name === savedEndpoint);
+      const chosen = savedEp || endpoints[0];
+      currentEndpoint = chosen.name;
       endpointSelect.value = currentEndpoint;
-      updateTypeSelect(endpoints[0].entity_types || []);
+      updateTypeSelect(chosen.entity_types || []);
+      updateDocsLink(currentEndpoint);
     } catch (e) {
       endpointSelect.innerHTML = '<option value="">Error loading endpoints</option>';
       console.error('Failed to load endpoints:', e);
@@ -435,10 +452,27 @@
     currentEntityType = typeSelect.value;
   }
 
+  function updateDocsLink(endpointName) {
+    const docsLink = document.getElementById('docs-link');
+    const docsSep  = document.getElementById('docs-sep');
+    const meta = endpointMeta[endpointName] || {};
+    if (meta.docs_url) {
+      docsLink.href = meta.docs_url;
+      docsLink.textContent = formatEndpointLabel(endpointName) + ' API docs ↗';
+      docsLink.style.display = '';
+      docsSep.style.display = '';
+    } else {
+      docsLink.style.display = 'none';
+      docsSep.style.display = 'none';
+    }
+  }
+
   function onEndpointChange() {
     currentEndpoint = endpointSelect.value;
+    localStorage.setItem('query_endpoint', currentEndpoint);
     const meta = endpointMeta[currentEndpoint] || {};
     updateTypeSelect(meta.entity_types || []);
+    updateDocsLink(currentEndpoint);
     if (meta.requires_filter && !keywordInput.value.trim() && !filterInput.value.trim()) {
       showFilterHint();
     } else {
@@ -591,6 +625,8 @@
     const params = new URLSearchParams({ pid });
     if (currentEndpoint) params.set('endpoint', currentEndpoint);
     if (r.type)          params.set('entity_type', r.type);
+    // Always forward the local_identifier so the hub can use it as the primary fetch key.
+    if (r.source_local_id) params.set('local_id', r.source_local_id);
     return `index.html?${params}`;
   }
 

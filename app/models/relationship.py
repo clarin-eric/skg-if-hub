@@ -76,6 +76,7 @@ PROVENANCE_VALUES = (
     "openalex",          # OpenAlex API
     "query_endpoint",    # SKG-IF ext-srv query endpoint
     "agent_resolution",  # Resolved from creator/funder JSONB
+    "source_endpoint",   # related_products from a SKG-IF source endpoint response
 )
 
 

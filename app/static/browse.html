@@ -22,15 +22,13 @@
     header {
       background: var(--blue);
       color: #fff;
-      padding: 16px 24px;
-      display: flex;
-      align-items: center;
-      gap: 12px;
+      padding: 10px 380px 10px 24px;
+      position: relative;
     }
-    header h1 { font-size: 1.2rem; font-weight: 700; letter-spacing: 0.02em; }
-    header span { font-size: 0.85rem; opacity: 0.8; }
-    nav { display: flex; gap: 12px; margin-left: auto; }
-    nav a { color: rgba(255,255,255,0.85); text-decoration: none; font-size: 0.85rem; padding: 4px 10px; border-radius: 4px; }
+    .header-brand h1 { font-size: 1.2rem; font-weight: 700; letter-spacing: 0.02em; }
+    .header-brand span { font-size: 0.85rem; opacity: 0.8; }
+    nav { position: fixed; top: 14px; right: 24px; display: flex; gap: 4px; z-index: 100; }
+    nav a { color: rgba(255,255,255,0.85); text-decoration: none; font-size: 0.85rem; padding: 4px 10px; border-radius: 4px; white-space: nowrap; }
     nav a:hover, nav a.active { background: rgba(255,255,255,0.2); color: #fff; }
 
     .toolbar {
@@ -112,8 +110,67 @@
       border-radius: var(--radius);
       padding: 16px 20px;
       margin-bottom: 10px;
+      display: flex;
+      align-items: flex-start;
+      gap: 16px;
     }
     .obj-card:hover { border-color: #93c5fd; }
+    .obj-card-body { flex: 1; min-width: 0; }
+    .enrich-btn {
+      flex-shrink: 0;
+      padding: 5px 14px;
+      border: 1px solid var(--blue);
+      border-radius: 6px;
+      background: #fff;
+      color: var(--blue);
+      font-size: 0.82rem;
+      font-weight: 500;
+      text-decoration: none;
+      white-space: nowrap;
+      margin-top: 2px;
+    }
+    .enrich-btn:hover { background: var(--blue); color: #fff; }
+    .details-btn {
+      flex-shrink: 0;
+      padding: 5px 14px;
+      background: var(--gray-light);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 0.82rem;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      margin-top: 2px;
+    }
+    .details-btn:hover { background: var(--border); }
+    .delete-btn {
+      flex-shrink: 0;
+      padding: 5px 10px;
+      background: #fff;
+      color: #c0392b;
+      border: 1px solid #e74c3c;
+      border-radius: 6px;
+      font-size: 0.82rem;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      margin-top: 2px;
+    }
+    .delete-btn:hover { background: #fee2e2; }
+
+    .modal-overlay {
+      display: none; position: fixed; inset: 0;
+      background: rgba(0,0,0,0.45); z-index: 200;
+      overflow-y: auto; padding: 40px 16px;
+    }
+    .modal-overlay.active { display: block; }
+    .modal-box { background: #fff; border-radius: var(--radius); max-width: 780px; margin: 0 auto; box-shadow: 0 8px 32px rgba(0,0,0,0.22); }
+    .modal-header { padding: 14px 20px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 12px; }
+    .modal-title { font-size: 0.95rem; font-weight: 700; flex: 1; min-width: 0; }
+    .modal-close { background: none; border: none; font-size: 1.1rem; cursor: pointer; color: var(--gray); padding: 0 4px; line-height: 1; }
+    .modal-close:hover { color: var(--text); }
+    .modal-json { font-family: monospace; font-size: 0.75rem; white-space: pre-wrap; word-break: break-all; padding: 16px 20px; max-height: 65vh; overflow-y: auto; }
 
     .obj-title a {
       font-size: 1rem;
@@ -187,14 +244,17 @@
 <body>
 
 <header>
-  <h1 id="service-name">SKG-IF Hub</h1>
-  <span>SKG-IF Knowledge Graph Hub &nbsp;<span style="background:#e67e22;color:#fff;font-size:0.7rem;padding:2px 7px;border-radius:10px;vertical-align:middle;font-weight:600;letter-spacing:0.03em">dev. version</span></span>
+  <div class="header-brand">
+    <h1 id="service-name">SKG-IF Hub</h1>
+    <span>SKG-IF Knowledge Graph Hub</span>
+  </div>
   <nav>
     <a href="browse.html" class="active">Browse</a>
     <a href="index.html">Enrich</a>
     <a href="query.html">Query</a>
     <a href="sparql.html">SPARQL</a>
     <a href="graph.html">Graph</a>
+    <a href="config.html">Config</a>
   </nav>
 </header>
 
@@ -223,6 +283,16 @@
     <button class="page-btn" id="prev-btn" onclick="changePage(-1)">&#8592; Prev</button>
     <span id="page-info"></span>
     <button class="page-btn" id="next-btn" onclick="changePage(1)">Next &#8594;</button>
+  </div>
+</div>
+
+<div class="modal-overlay" id="detail-modal" onclick="onOverlayClick(event)">
+  <div class="modal-box">
+    <div class="modal-header">
+      <div class="modal-title" id="modal-title"></div>
+      <button class="modal-close" onclick="closeDetails()" title="Close">&#x2715;</button>
+    </div>
+    <pre class="modal-json" id="modal-json"></pre>
   </div>
 </div>
 
@@ -320,24 +390,24 @@
     for (const obj of data.items) {
       const titleText = obj.title || primaryPidLabel(obj.pids) || `Object #${obj.id}`;
 
-      // Primary action: enrich page for Tier-1 PIDs; fallback to website only.
-      // local_identifier stubs are intentionally non-actionable (sandbox IRIs don't resolve).
-      const pidParam = primaryPidParam(obj.pids);
-      const detailUrl   = pidParam ? `index.html?pid=${encodeURIComponent(pidParam)}` : null;
-      const actionUrl   = detailUrl || obj.website || null;
-      const actionExt   = !detailUrl && !!obj.website; // true = opens external URL
+      // Title → external resource (new tab). Enrich button → hub's enrich page.
+      const pidParam  = primaryPidParam(obj.pids);
+      const localIri  = httpLocalIdentifier(obj.pids);
+      const enrichPid = pidParam || localIri;
+      const enrichUrl = enrichPid ? `index.html?pid=${encodeURIComponent(enrichPid)}` : null;
+      const extUrl    = externalPidUrl(obj.pids) || obj.website || null;
 
-      html += '<div class="obj-card">';
+      html += `<div class="obj-card" id="card-${obj.id}">`;
+      html += '<div class="obj-card-body">';
       // Type badge + title on same line
       const typeCls   = obj.object_type ? `type-${obj.object_type}` : 'type-unknown';
       const typeLabel = TYPE_LABELS[obj.object_type] || obj.object_type || 'unknown';
       html += `<div class="obj-title">`;
       html += `<span class="obj-type-badge ${typeCls}">${esc(typeLabel)}</span>`;
-      if (actionUrl) {
-        const extras = actionExt ? ` target="_blank"` : '';
-        html += `<a href="${esc(actionUrl)}"${extras}>${esc(titleText)}</a>`;
+      if (extUrl) {
+        html += `<a href="${esc(extUrl)}" target="_blank">${esc(titleText)}</a>`;
       } else {
-        html += `<span style="color:var(--gray)">${esc(titleText)}</span>`;
+        html += `<span>${esc(titleText)}</span>`;
       }
       html += `</div>`;
 
@@ -370,8 +440,8 @@
         }
       }
 
-      // Website for orgs/services/venues — only if different from the fallback already used as title link
-      if (obj.website && detailUrl) {
+      // Website for orgs/services/venues — only if not already shown as the title link
+      if (obj.website && obj.website !== extUrl) {
         html += `<div class="obj-meta"><a href="${esc(obj.website)}" target="_blank" style="color:var(--blue)">${esc(obj.website)}</a></div>`;
       }
 
@@ -404,7 +474,11 @@
       if (obj.related_citation_sum) html += `<span class="stat"><strong>${obj.related_citation_sum}</strong> related citations total</span>`;
       html += '</div>';
 
-      html += '</div>';
+      html += '</div>'; // end obj-card-body
+      if (enrichPid) html += `<button class="details-btn" onclick="openDetails(${esc(JSON.stringify(enrichPid))},${esc(JSON.stringify(titleText))})">Details</button>`;
+      if (enrichUrl) html += `<a class="enrich-btn" href="${esc(enrichUrl)}">Enrich →</a>`;
+      if (enrichPid) html += `<button class="delete-btn" onclick="deleteRecord(${esc(JSON.stringify(enrichPid))},${obj.id})">✕</button>`;
+      html += '</div>'; // end obj-card
     }
     list.innerHTML = html;
 
@@ -443,6 +517,22 @@
     if (!Array.isArray(pids) || !pids.length) return '';
     const p = pids.find(p => (p.type||'') !== 'local_identifier') || pids[0];
     return `${p.type}:${p.value}`;
+  }
+
+  // Build a publicly resolvable URL for the record's primary PID (for title link).
+  function externalPidUrl(pids) {
+    if (!Array.isArray(pids)) return null;
+    for (const p of pids) {
+      const t = (p.type || '').toLowerCase();
+      const v = p.value || '';
+      if (!v) continue;
+      if (t === 'doi')    return `https://doi.org/${v}`;
+      if (t === 'handle') { const bare = v.replace(/^(https?:\/\/hdl\.handle\.net\/|hdl:)/, ''); return `https://hdl.handle.net/${bare}`; }
+      if (t === 'ror')    return v.startsWith('http') ? v : `https://ror.org/${v}`;
+      if (t === 'orcid')  return v.startsWith('http') ? v : `https://orcid.org/${v}`;
+      if (t === 'local_identifier' && v.startsWith('http')) return v;
+    }
+    return null;
   }
 
   // Return the first HTTP local_identifier value (used as fallback action URL).
@@ -490,6 +580,44 @@
 
   // Initial load
   load();
+
+  async function openDetails(pid, title) {
+    document.getElementById('modal-title').textContent = title || pid;
+    document.getElementById('modal-json').textContent = 'Loading…';
+    document.getElementById('detail-modal').classList.add('active');
+    document.body.style.overflow = 'hidden';
+    try {
+      const res = await fetch(`/enrich?pid=${encodeURIComponent(pid)}&cache_only=true`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const d = await res.json();
+      document.getElementById('modal-json').textContent = JSON.stringify(d.data || d, null, 2);
+    } catch (e) {
+      document.getElementById('modal-json').textContent = `Error: ${e.message}`;
+    }
+  }
+
+  function closeDetails() {
+    document.getElementById('detail-modal').classList.remove('active');
+    document.body.style.overflow = '';
+  }
+
+  function onOverlayClick(e) {
+    if (e.target === document.getElementById('detail-modal')) closeDetails();
+  }
+
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDetails(); });
+
+  async function deleteRecord(pid, cardId) {
+    if (!confirm(`Delete this record from the cache?\n\n${pid}`)) return;
+    try {
+      const res = await fetch(`/enrich?pid=${encodeURIComponent(pid)}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const card = document.getElementById(`card-${cardId}`);
+      if (card) card.remove();
+    } catch (e) {
+      alert(`Delete failed: ${e.message}`);
+    }
+  }
 </script>
 </body>
 </html>

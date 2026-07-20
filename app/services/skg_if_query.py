@@ -104,8 +104,14 @@ class SKGIFEndpoint:
 
     name: str
     is_source: bool = False
-    requires_filter: bool = False  # endpoint returns 500 without a filter= param (e.g. OpenAIRE)
+    requires_filter: bool = False  # endpoint times out/errors on bare listing without filter= (e.g. OpenAIRE)
+    no_filter: bool = False        # endpoint returns 400/500 on any filter= param (e.g. TeslaRIS)
+    docs_url: str | None = None    # link to the endpoint's API documentation
     pid_filter: str = _DEFAULT_PID_FILTER
+    # Hub mints Agent (Person/Organisation) nodes from embedded data on this endpoint.
+    # Set True for external uncontrolled endpoints; False (default) for endpoints that
+    # publish their own agent entity types (e.g. the Services endpoint we control).
+    resolve_agents: bool = False
     # Maps PID type → plural entity category for Step 2.5 fallback lookups.
     # e.g. {"handle": "services", "doi": "services", "ror": "organisations", "orcid": "persons"}
     # Empty = no PID-based fallback lookup for this endpoint.
@@ -187,16 +193,27 @@ class SKGIFQueryClient:
             extra={"url": self._endpoint_url, "params": params},
         )
 
+        # Filter/keyword queries: no retries + short timeout — endpoints that don't
+        # support filter syntax error or time out deterministically; 8s is enough
+        # to distinguish "slow response" from "unsupported filter".  Bare listings
+        # keep the default retry behaviour and 30s client timeout.
+        _is_filtered = bool(filter_str or keyword)
+        _timeout = httpx.Timeout(8.0, connect=5.0) if _is_filtered else None
         response = await request_with_backoff(
-            lambda: self._client.get(self._endpoint_url, params=params)
+            lambda t=_timeout: self._client.get(
+                self._endpoint_url, params=params, **({} if t is None else {"timeout": t})
+            ),
+            **({} if not _is_filtered else {"max_retries": 0}),
         )
 
-        # 404 / 501 on a list endpoint means "this type has no records or is not
-        # implemented here" — treat as empty rather than propagating an error.
-        # This is common when base_url expansion creates a URL for an entity type
-        # the endpoint doesn't serve (e.g. /datasources on a services-only API).
-        if response.status_code in (404, 501):
-            logger.debug(
+        # 404 / 501 — endpoint doesn't serve this entity type; treat as empty.
+        # 301 / 302 — redirect instead of JSON; unexpected for an API list endpoint
+        #   (seen on OPERAS for unsupported paths).  Treat as empty but warn so the
+        #   operator knows to add an entity_types whitelist to the endpoint config.
+        if response.status_code in (301, 302, 404, 501):
+            level = logging.WARNING if response.status_code in (301, 302) else logging.DEBUG
+            logger.log(
+                level,
                 "Endpoint returned %d — treating as empty",
                 response.status_code,
                 extra={"url": self._endpoint_url},
@@ -219,6 +236,7 @@ class SKGIFQueryClient:
         meta = data.get("meta", {})
         total = (
             meta.get("part_of", {}).get("total_items")
+            or meta.get("count")          # OPERAS/GoTriple style
             or data.get("total")
             or data.get("totalResults")
             or None
@@ -245,30 +263,50 @@ class SKGIFQueryClient:
         return result["results"][0] if result["results"] else None
 
     async def lookup_by_local_identifier(self, local_id: str) -> dict | None:
-        """Find a record whose ``local_identifier`` matches the given URI.
+        """Find a record by its local_identifier.
 
-        First tries ``filter=local_identifier:{local_id}`` (supported by the Services
-        endpoint).  If the endpoint rejects that filter with a 4xx error, falls back to
-        a full-page scan checking ``local_identifier`` in the raw ``@graph`` nodes — this
-        is expensive and only used for endpoints (e.g. /organisations) that don't expose
-        ``local_identifier`` as a filterable field.
+        Strategy (in order):
+        1. If local_id is an HTTP(S) URL, try a direct GET — many endpoints (e.g. OpenAIRE)
+           use the record's own API URL as its local_identifier, so a direct GET is the
+           correct and fastest approach.
+        2. Try ``filter=local_identifier:{local_id}`` (supported by the Services endpoint).
+        3. Full-page scan — expensive; only for endpoints where local_identifier is not
+           filterable and bare listing is supported.  Endpoints that return 500/501 on bare
+           listing (e.g. ``requires_filter``) are silently skipped.
         """
-        import httpx  # already imported at module level via request_with_backoff
+        # 1. Direct URL fetch (covers OpenAIRE-style endpoints where local_identifier IS the URL).
+        if local_id.startswith(("https://", "http://")):
+            try:
+                _timeout = httpx.Timeout(8.0, connect=5.0)
+                response = await request_with_backoff(
+                    lambda: self._client.get(local_id, timeout=_timeout),
+                    max_retries=0,
+                )
+                if response.status_code == 200:
+                    graph = response.json().get("@graph", [])
+                    if graph:
+                        return graph[0]
+            except Exception:
+                pass  # fall through to filter approach
+
+        # 2. Filter-based lookup.
         try:
-            result = await self.search(
-                filter_str=f"local_identifier:{local_id}",
-                page_size=1,
-            )
+            result = await self.search(filter_str=f"local_identifier:{local_id}", page_size=1)
             return result["results"][0] if result["results"] else None
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code not in (400, 422):
                 raise
-            # Filter not supported — fall through to scan below.
+            # Filter not supported — fall through to scan.
 
-        # Scan in pages until we find a matching local_identifier.
+        # 3. Page scan (endpoint doesn't expose local_identifier as a filter field).
         page = 1
         while True:
-            result = await self.search(page=page, page_size=100)
+            try:
+                result = await self.search(page=page, page_size=100)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in (500, 501):
+                    break  # endpoint doesn't support bare listing
+                raise
             for node in result["results"]:
                 if node.get("local_identifier") == local_id:
                     return node
@@ -293,7 +331,15 @@ class SKGIFQueryClient:
 
         logger.info("Querying source endpoint by PID", extra={"url": url, "pid": pid})
 
-        response = await request_with_backoff(lambda u=url: self._client.get(u))
+        # No retries + short timeout: PID filter support is deterministic — the endpoint
+        # either accepts it or it doesn't.  8s is ample for a responding endpoint;
+        # caller's probe loop catches TimeoutException and moves on.
+        _pid_timeout = httpx.Timeout(8.0, connect=5.0)
+        response = await request_with_backoff(
+            lambda u=url: self._client.get(u, timeout=_pid_timeout),
+            retry_statuses={429},
+            max_retries=0,
+        )
         if response.status_code == 404:
             return None
         response.raise_for_status()
@@ -302,7 +348,7 @@ class SKGIFQueryClient:
         return graph[0] if graph else None
 
     @staticmethod
-    def parse_product(product: dict) -> dict:
+    def parse_product(product: dict, endpoint_name: str = "source_endpoint") -> dict:
         """Extract normalised fields from a SKG-IF entity node.
 
         Handles both research-product nodes (titles dict + type field) and
@@ -339,22 +385,29 @@ class SKGIFQueryClient:
                     break
 
         # ext-srv nodes carry "entity_type"; products carry "type".
-        object_type = product.get("type") or product.get("entity_type", "dataset")
+        # Map OpenAIRE-style generic "product" type using the product_type subfield.
+        raw_type = product.get("type") or product.get("entity_type", "dataset")
+        if raw_type == "product":
+            _pt = (product.get("product_type") or "").lower()
+            object_type = {"literature": "publication", "dataset": "dataset", "software": "software"}.get(_pt, "other")
+        else:
+            object_type = raw_type
 
         return {
             "pids": pids,
             "object_type": object_type,
             "title": title,
             "titles": titles_raw if isinstance(titles_raw, dict) else None,
-            "creators": product.get("contributors"),
+            "creators": product.get("contributors") or product.get("contributions"),
             "keywords": product.get("keywords") or product.get("srv_keywords"),
             "topics": product.get("topics"),
             "access": product.get("access"),
             "methods": product.get("methods"),
             "source_local_id": product.get("localIdentifier") or product.get("local_identifier"),
             "publication_date": product.get("dateIssued") or product.get("publicationDate"),
-            "origin": "source_endpoint",
-            "raw_responses": {"source_endpoint": product},
+            "related_products": product.get("related_products") or {},
+            "origin": endpoint_name,
+            "raw_responses": {endpoint_name: product},
         }
 
     async def lookup_by_bare_id(self, bare_id: str) -> dict | None:

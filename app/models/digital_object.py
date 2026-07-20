@@ -23,8 +23,8 @@ Cache freshness:
 
 Raw response storage:
   `raw_responses` stores the original JSON payloads from each API (keyed by source
-  name, e.g. `{"source_endpoint": {...}, "openaire": {...}}`).  This enables
-  reprocessing without re-fetching and supports debugging enrichment issues.
+  name, e.g. `{"cessda": {...}, "openaire": {...}}`).  This enables reprocessing
+  without re-fetching and supports debugging enrichment issues.
 """
 
 from datetime import UTC, datetime
@@ -53,14 +53,19 @@ OBJECT_TYPES = (
 )
 
 # Records where the object was first discovered.
+# For objects fetched from a configured SKG-IF endpoint, `origin` is the endpoint name
+# (e.g. "cessda", "FSSDA") — not the generic "source_endpoint" string (legacy).
 ORIGIN_VALUES = (
-    "source_endpoint",   # SKG-IF source API (e.g. CESSDA staging)
+    # endpoint name   — fetched from a configured SKG-IF endpoint (e.g. "cessda", "FSSDA")
+    "skg_endpoint",   # fallback when no specific endpoint matched (stub records)
+    "source_endpoint",   # legacy: pre-2026 records before per-endpoint origins
     "scholexplorer",     # Scholexplorer link discovery
     "openaire",          # OpenAIRE Graph API
     "openalex",          # OpenAlex API
     "query_endpoint",    # SKG-IF ext-srv query endpoint (Services/Organisations/Venues)
     "agent_resolution",  # Resolved from creator/funder JSONB in an existing record
     "endpoint_ingest",   # Bulk ingest from a configured SKG-IF endpoint via /admin/ingest
+    "related_product",   # Stub created from related_products in a source endpoint response
 )
 
 

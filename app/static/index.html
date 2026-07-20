@@ -25,13 +25,11 @@
     header {
       background: var(--blue);
       color: #fff;
-      padding: 16px 24px;
-      display: flex;
-      align-items: center;
-      gap: 12px;
+      padding: 10px 380px 10px 24px;
+      position: relative;
     }
-    header h1 { font-size: 1.2rem; font-weight: 700; letter-spacing: 0.02em; }
-    header span { font-size: 0.85rem; opacity: 0.8; }
+    .header-brand h1 { font-size: 1.2rem; font-weight: 700; letter-spacing: 0.02em; }
+    .header-brand span { font-size: 0.85rem; opacity: 0.8; }
 
     .search-bar {
       background: #fff;
@@ -303,14 +301,17 @@
 <body>
 
 <header>
-  <h1>SKG-IF Hub</h1>
-  <span>SKG-IF Knowledge Graph Hub &nbsp;<span style="background:#e67e22;color:#fff;font-size:0.7rem;padding:2px 7px;border-radius:10px;vertical-align:middle;font-weight:600;letter-spacing:0.03em">dev. version</span></span>
-  <nav style="margin-left:auto;display:flex;gap:12px">
+  <div class="header-brand">
+    <h1 id="service-name">SKG-IF Hub</h1>
+    <span>SKG-IF Knowledge Graph Hub</span>
+  </div>
+  <nav style="position:fixed;top:14px;right:24px;display:flex;gap:4px;z-index:100">
     <a href="browse.html" style="color:rgba(255,255,255,0.85);text-decoration:none;font-size:0.85rem;padding:4px 10px;border-radius:4px">Browse</a>
     <a href="index.html" style="color:rgba(255,255,255,0.85);text-decoration:none;font-size:0.85rem;padding:4px 10px;border-radius:4px;background:rgba(255,255,255,0.2);color:#fff">Enrich</a>
     <a href="query.html" style="color:rgba(255,255,255,0.85);text-decoration:none;font-size:0.85rem;padding:4px 10px;border-radius:4px">Query</a>
     <a href="sparql.html" style="color:rgba(255,255,255,0.85);text-decoration:none;font-size:0.85rem;padding:4px 10px;border-radius:4px">SPARQL</a>
     <a href="graph.html" style="color:rgba(255,255,255,0.85);text-decoration:none;font-size:0.85rem;padding:4px 10px;border-radius:4px">Graph</a>
+    <a href="config.html" style="color:rgba(255,255,255,0.85);text-decoration:none;font-size:0.85rem;padding:4px 10px;border-radius:4px">Config</a>
   </nav>
 </header>
 
@@ -345,6 +346,13 @@
 </div>
 
 <script>
+  fetch('/api/config').then(r => r.json()).then(cfg => {
+    if (cfg.service_name) {
+      document.getElementById('service-name').textContent = cfg.service_name;
+      document.title = cfg.service_name + ' — Enrich';
+    }
+  }).catch(() => {});
+
   const pidInput      = document.getElementById('pid-input');
   const endpointSel   = document.getElementById('endpoint-select');
   const btn           = document.getElementById('enrich-btn');
@@ -353,6 +361,8 @@
   const results       = document.getElementById('results');
 
   let _lastJson = null;
+
+  const EXTERNAL_APIS = new Set(['openaire', 'scholexplorer', 'openalex']);
 
   // Source toggles — populated from /api/sources on page load.
   const _sourceState = {};  // name → boolean (enabled)
@@ -374,11 +384,12 @@
     });
   }).catch(() => {});
 
-  // Read URL params — endpoint and entity_type are passed by query.html's Enrich link.
+  // Read URL params — endpoint, entity_type and local_id are passed by query.html's Enrich link.
   const _urlParams   = new URLSearchParams(location.search);
   const _urlPid      = _urlParams.get('pid');
   const _urlEndpoint = _urlParams.get('endpoint') || '';
   const _urlType     = _urlParams.get('entity_type') || '';
+  const _urlLocalId  = _urlParams.get('local_id') || '';
 
   pidInput.addEventListener('keydown', e => { if (e.key === 'Enter') doEnrich(true); });
 
@@ -404,8 +415,9 @@
   function enrichParams(pid, force, cacheOnly) {
     const p = new URLSearchParams({ pid });
     const ep = endpointSel.style.display !== 'none' ? endpointSel.value : _urlEndpoint;
-    if (ep)        p.set('endpoint', ep);
-    if (_urlType)  p.set('entity_type', _urlType);
+    if (ep)          p.set('endpoint', ep);
+    if (_urlType)    p.set('entity_type', _urlType);
+    if (_urlLocalId) p.set('local_id', _urlLocalId);
     if (force)     p.set('force', 'true');
     if (cacheOnly) p.set('cache_only', 'true');
     // Only send sources param if at least one source is disabled (avoids noisy URLs).
@@ -434,7 +446,8 @@
       const resp = await fetch(`/enrich?${enrichParams(pid, false, true)}`);
       const text = await resp.text();
       if (resp.status === 404) {
-        doEnrich(false);
+        results.innerHTML = '<p style="padding:20px;color:var(--gray)">Not in cache yet — click <strong>Enrich</strong> to fetch this record.</p>';
+        results.classList.add('active');
         return;
       }
       if (!resp.ok) {
@@ -499,6 +512,9 @@
     hasHostingOrganisation:    'Hosting Organisations',
     isPartOfResearchInfrastructure: 'Research Infrastructures',
     hasVenue:                  'Venues',
+    hasContributor:            'Contributors',
+    hasFunder:                 'Funders',
+    hasAffiliation:            'Affiliations',
   };
 
   function render(graph, cached) {
@@ -522,15 +538,14 @@
     // Notice when no SKG-IF endpoint returned data for this record.
     // openaire/scholexplorer/openalex are external enrichment APIs, not SKG-IF endpoints.
     const dataSources = src._mess?.data_sources || [];
-    const EXTERNAL_APIS = new Set(['openaire', 'scholexplorer', 'openalex']);
     const SOURCE_LABELS = { openaire: 'OpenAIRE', scholexplorer: 'Scholexplorer', openalex: 'OpenAlex' };
     const hasSkgIfSource = dataSources.some(s => !EXTERNAL_APIS.has(s));
     const noSourceNotice = !hasSkgIfSource
       ? (() => {
           const contributors = dataSources.filter(s => EXTERNAL_APIS.has(s)).map(s => SOURCE_LABELS[s] || s);
-          const via = contributors.length ? ` Enriched via: ${contributors.join(', ')}.` : '';
+          const via = contributors.length ? `, except from ${contributors.join(', ')}` : '';
           return `<div style="background:var(--orange-light);border:1px solid #ffcc80;border-radius:var(--radius);padding:8px 14px;margin-bottom:12px;font-size:0.85rem;color:#7c4a00;">
-               ⚠ No data returned by any configured SKG-IF endpoint.${via}
+               ⚠ No data returned by any configured SKG-IF endpoint${via}.
              </div>`;
         })()
       : '';
@@ -549,7 +564,7 @@
     const creators = src.contributors || src.creators || [];
     if (creators.length) {
       html += '<div class="label">Creators</div>';
-      html += `<div class="creators-list">${esc(creators.map(c => c.name || c).join('; '))}</div>`;
+      html += `<div class="creators-list">${esc(creators.map(creatorLabel).join('; '))}</div>`;
     }
 
     // Type + lifecycle/invocation badges + access
@@ -696,7 +711,7 @@
 
         const relCreators = obj.contributors || obj.creators || [];
         if (relCreators.length) {
-          html += `<div style="margin-top:6px" class="creators-list">${esc(relCreators.slice(0, 4).map(c => c.name || c).join('; '))}${relCreators.length > 4 ? ' …' : ''}</div>`;
+          html += `<div style="margin-top:6px" class="creators-list">${esc(relCreators.slice(0, 4).map(creatorLabel).join('; '))}${relCreators.length > 4 ? ' …' : ''}</div>`;
         }
 
         if ((obj.keywords || []).length) {
@@ -726,20 +741,33 @@
   // Chips that are toggled off are left unchanged.
   function updateChipContributions(dataSources, graph) {
     const EXTERNAL_APIS = new Set(['openaire', 'scholexplorer', 'openalex']);
-    const hasSkgIfData = dataSources.some(s => !EXTERNAL_APIS.has(s));
-    const hasAgentNodes = graph.slice(1).some(n => {
-      const t = (n.type || n.entity_type || '').toLowerCase();
-      return t === 'person' || t === 'organisation';
+
+    // Add/refresh dynamic chips for SKG-IF source endpoints (e.g. CESSDA, skg-if-service-api).
+    // These don't appear in /api/sources (they're not enrichment pipeline steps) but they
+    // are the primary data sources and deserve a chip showing they contributed.
+    const container = document.getElementById('source-chips');
+    container.querySelectorAll('[data-dynamic]').forEach(el => el.remove());
+    dataSources.filter(s => !EXTERNAL_APIS.has(s)).forEach(s => {
+      const chip = document.createElement('span');
+      chip.className = 'source-chip contributed';
+      chip.dataset.dynamic = '1';
+      chip.title = `Data fetched from SKG-IF endpoint: ${s}`;
+      chip.innerHTML = `<span class="dot"></span>${s.replace(/_/g, ' ')}`;
+      container.insertBefore(chip, container.firstChild);
     });
+
+    const hasSkgIfData = dataSources.some(s => !EXTERNAL_APIS.has(s));
+    const hasPersonNodes = graph.slice(1).some(n => (n.type || n.entity_type || '').toLowerCase() === 'person');
+    const hasOrgNodes    = graph.slice(1).some(n => (n.type || n.entity_type || '').toLowerCase() === 'organisation');
 
     document.querySelectorAll('.source-chip').forEach(chip => {
       if (!chip.classList.contains('on')) return; // skip disabled chips
       chip.classList.remove('contributed', 'not-contributed');
       const name = chip.dataset.source;
       let contributed = false;
-      if (name === 'skgif_service_links')  contributed = hasSkgIfData;
-      else if (name === 'openaire')        contributed = dataSources.includes('openaire');
-      else if (name === 'agent_resolution') contributed = hasAgentNodes;
+      if (name === 'openaire')             contributed = dataSources.includes('openaire');
+      else if (name === 'agent_resolution') contributed = hasPersonNodes;
+      else if (name === 'org_resolution')  contributed = hasOrgNodes;
       else if (name === 'scholexplorer')   contributed = dataSources.includes('scholexplorer');
       else if (name === 'openalex')        contributed = dataSources.includes('openalex');
       chip.classList.add(contributed ? 'contributed' : 'not-contributed');
@@ -747,6 +775,7 @@
   }
 
   function resetChipContributions() {
+    document.getElementById('source-chips').querySelectorAll('[data-dynamic]').forEach(el => el.remove());
     document.querySelectorAll('.source-chip').forEach(chip => {
       chip.classList.remove('contributed', 'not-contributed');
     });
@@ -861,6 +890,16 @@
     return parts.join(' &nbsp;');
   }
 
+  // Return a displayable label for a creator entry.
+  // Handles both flat {name, orcid} objects (OpenAIRE-style) and SKG-IF contribution
+  // stubs that have entity_type/local_identifier but no name.
+  function creatorLabel(c) {
+    if (!c || typeof c !== 'object') return String(c || '');
+    if (c.name) return c.name;
+    const lid = c.local_identifier || c['@id'] || '';
+    return lid ? '(' + lid.split('/').pop() + ')' : '(contributor)';
+  }
+
   function buildProvenanceSection(mess) {
     if (!mess) return '';
     let html = '<div class="provenance-section">';
@@ -879,16 +918,22 @@
         scholexplorer:   'Scholexplorer',
         openalex:        'OpenAlex',
       };
+      const contributions = mess.contributions || {};
       html += mess.data_sources.map(s => {
         const label = srcNameMap[s] || s;
         const cls = clashSources.has(s) ? 'badge-clash' : 'badge-type';
-        const title = clashSources.has(s)
-          ? ` title="⚠ ${esc(label)} data conflicts with source on: ${
-              Object.entries(mess.clashes).filter(([,v])=>v.source===s)
-                .map(([f,v])=>`${f} (source: ${v.existing}, ${s}: ${v.incoming})`).join('; ')
-            }"`
-          : '';
-        return `<span class="badge ${cls}"${title}>${esc(label)}</span>`;
+        let tooltip = '';
+        if (clashSources.has(s)) {
+          tooltip = `⚠ ${label} data conflicts with source on: ` +
+            Object.entries(mess.clashes).filter(([,v])=>v.source===s)
+              .map(([f,v])=>`${f} (source: ${v.existing}, ${s}: ${v.incoming})`).join('; ');
+        } else if (contributions[s] && contributions[s].length) {
+          tooltip = `${label}: contributed ${contributions[s].join(', ')}`;
+        } else if (!EXTERNAL_APIS.has(s)) {
+          tooltip = `${label}: base record (title, creators, identifiers, type, access)`;
+        }
+        const titleAttr = tooltip ? ` title="${esc(tooltip)}"` : '';
+        return `<span class="badge ${cls}"${titleAttr}>${esc(label)}</span>`;
       }).join(' ');
       html += '</div>';
     }

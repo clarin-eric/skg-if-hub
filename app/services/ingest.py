@@ -22,7 +22,7 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.enrichment import _node_identifiers_to_pids, upsert_digital_object
+from app.services.enrichment import _node_identifiers_to_pids, _store_related_products, upsert_digital_object
 from app.services.skg_if_query import SKGIFEndpoint, SKGIFQueryClient
 from app.services.source_endpoint import SourceEndpointClient
 
@@ -147,7 +147,10 @@ async def _ingest_entity_type(
                     if not fields:
                         skipped += 1
                         continue
-                    await upsert_digital_object(session, fields)
+                    obj = await upsert_digital_object(session, fields)
+                    related_products = fields.get("related_products") or {}
+                    if related_products:
+                        await _store_related_products(session, obj, related_products)
                     ingested += 1
                 except Exception as exc:
                     logger.warning(

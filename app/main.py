@@ -29,13 +29,17 @@ import logging
 import logging.config
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from sqlalchemy import text
+
 from app.config import settings
+from app.database import engine
 from app.routers import admin, enrich, health, objects, query, sparql, status
 from app.services.openaire import OpenAIREClient
 from app.services.openalex import OpenAlexClient
@@ -174,9 +178,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             continue
         base = cfg.get("base_url", "").rstrip("/")
         pid_filter = cfg.get("pid_filter", _DEFAULT_PID_FILTER)
+        # Optional whitelist: when "entity_types" is given, base_url expansion is
+        # restricted to those types.  Explicit *_url overrides are always created
+        # regardless (they come from the operator, not from expansion).
+        # Omitting "entity_types" keeps the current behaviour: try all known types.
+        allowed_types: set[str] = set(cfg.get("entity_types", []))
         clients: dict[str, SKGIFQueryClient] = {}
         for entity_type, path in ENTITY_TYPE_PATHS.items():
-            url = cfg.get(f"{entity_type}_url") or (f"{base}{path}" if base else None)
+            explicit_url = cfg.get(f"{entity_type}_url")
+            if not explicit_url and allowed_types and entity_type not in allowed_types:
+                continue
+            url = explicit_url or (f"{base}{path}" if base else None)
             if not url:
                 continue
             filter_key = cfg.get(f"{entity_type}_filter_key", ENTITY_TYPE_FILTER_KEYS[entity_type])
@@ -188,12 +200,31 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 pid_filter=pid_filter,
                 page_size_param=page_size_param,
             )
+        # Derive docs URL: explicit config wins; then base_url+/docs; then scheme+host+/docs.
+        # Empty string in config means "no docs link".
+        _docs_url: str | None = cfg.get("docs_url")
+        if _docs_url is None:
+            if base:
+                _docs_url = f"{base}/docs"
+            else:
+                for etype in ENTITY_TYPE_PATHS:
+                    _first_url = cfg.get(f"{etype}_url")
+                    if _first_url:
+                        _p = urlparse(_first_url)
+                        _docs_url = f"{_p.scheme}://{_p.netloc}/docs"
+                        break
+        if _docs_url == "":
+            _docs_url = None
+
         endpoints.append(SKGIFEndpoint(
             name=cfg["name"],
             is_source=bool(cfg.get("is_source", False)),
             requires_filter=bool(cfg.get("requires_filter", False)),
+            no_filter=bool(cfg.get("no_filter", False)),
+            docs_url=_docs_url,
             pid_filter=pid_filter,
             indexed_pids=cfg.get("indexed_pids", {}),
+            resolve_agents=bool(cfg.get("resolve_agents", False)),
             **{_CLIENT_FIELD[k]: v for k, v in clients.items()},
         ))
     logger.info(
@@ -216,6 +247,33 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.endpoints = endpoints
     # Expose source products client for /api/query browsing.
     app.state.source_products_client = source_endpoint.products_client if source_endpoint else None
+
+    # Save the .env-derived defaults before applying any DB overrides, so the config
+    # UI can show which values come from .env vs runtime override.
+    app.state.endpoint_env_defaults = {
+        ep.name: {"resolve_agents": ep.resolve_agents} for ep in endpoints
+    }
+
+    # Create the hub_config table (idempotent) and apply any stored endpoint overrides.
+    async with engine.begin() as conn:
+        await conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS hub_config (
+                key TEXT PRIMARY KEY,
+                value JSONB NOT NULL DEFAULT '{}',
+                updated_at TIMESTAMPTZ DEFAULT now()
+            )
+        """))
+        result = await conn.execute(
+            text("SELECT value FROM hub_config WHERE key = 'endpoint_overrides'")
+        )
+        row = result.fetchone()
+        if row:
+            overrides: dict = row[0]
+            for ep in endpoints:
+                ep_override = overrides.get(ep.name, {})
+                if "resolve_agents" in ep_override:
+                    ep.resolve_agents = bool(ep_override["resolve_agents"])
+            logger.info("Applied endpoint overrides from DB: %s", list(overrides.keys()))
     app.state.scholexplorer_client = ScholexplorerClient(scholexplorer_http)
     app.state.openaire_client = OpenAIREClient(openaire_http)
     app.state.openalex_client = OpenAlexClient(openalex_http)

@@ -49,8 +49,8 @@ async def test_enrich_returns_skg_if(enrich_client, db_session):
             "pids": [{"type": "doi", "value": "10.1234/dataset-001"}],
             "object_type": "dataset",
             "title": "Example Survey Dataset",
-            "origin": "source_endpoint",
-            "raw_responses": {"source_endpoint": source_data["@graph"][0]},
+            "origin": "test-source",
+            "raw_responses": {"test-source": source_data["@graph"][0]},
         }
     )
 
@@ -128,7 +128,7 @@ async def test_enrich_doi_url_normalised(enrich_client):
     source_mock.parse_product = MagicMock(return_value={
         "pids": [{"type": "doi", "value": "10.1234/dataset-001"}],
         "object_type": "dataset",
-        "origin": "source_endpoint",
+        "origin": "test-source",
         "raw_responses": {},
     })
     scholex_mock = AsyncMock()

@@ -13,10 +13,11 @@ Authentication:
   or incorrect key receive HTTP 403.
 """
 
+import json
 import logging
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from sqlalchemy import func, select
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -130,3 +131,109 @@ async def ingest(
 
     logger.info("Admin ingest completed", extra={"result": result})
     return result
+
+
+# ---------------------------------------------------------------------------
+# Runtime endpoint configuration — read/write per-endpoint overrides
+# ---------------------------------------------------------------------------
+
+_OVERRIDABLE_FIELDS = {"resolve_agents"}
+
+
+async def _load_overrides(session: AsyncSession) -> dict:
+    result = await session.execute(
+        text("SELECT value FROM hub_config WHERE key = 'endpoint_overrides'")
+    )
+    row = result.fetchone()
+    return dict(row[0]) if row else {}
+
+
+async def _save_overrides(session: AsyncSession, overrides: dict) -> None:
+    await session.execute(
+        text("""
+            INSERT INTO hub_config (key, value, updated_at)
+            VALUES ('endpoint_overrides', CAST(:v AS JSONB), now())
+            ON CONFLICT (key) DO UPDATE SET value = CAST(:v AS JSONB), updated_at = now()
+        """),
+        {"v": json.dumps(overrides)},
+    )
+
+
+@router.get("/config/endpoints", dependencies=[Depends(require_admin)])
+async def get_endpoint_config(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> list[dict]:
+    """Return per-endpoint configuration: env default, DB override, and effective value."""
+    async with session.begin():
+        db_overrides = await _load_overrides(session)
+    env_defaults: dict = getattr(request.app.state, "endpoint_env_defaults", {})
+    return [
+        {
+            "name": ep.name,
+            "resolve_agents": {
+                "env_default": env_defaults.get(ep.name, {}).get("resolve_agents", False),
+                "override": db_overrides.get(ep.name, {}).get("resolve_agents"),
+                "effective": ep.resolve_agents,
+            },
+        }
+        for ep in request.app.state.endpoints
+    ]
+
+
+@router.patch("/config/endpoint/{name}", dependencies=[Depends(require_admin)])
+async def patch_endpoint_config(
+    name: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    body: dict = Body(...),
+) -> dict:
+    """Set runtime overrides for a named endpoint.  Applies immediately without restart."""
+    endpoints = request.app.state.endpoints
+    ep = next((e for e in endpoints if e.name == name), None)
+    if ep is None:
+        raise HTTPException(status_code=404, detail=f"Endpoint '{name}' not found")
+
+    unknown = set(body) - _OVERRIDABLE_FIELDS
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unknown fields: {sorted(unknown)}")
+
+    async with session.begin():
+        db_overrides = await _load_overrides(session)
+        ep_overrides = dict(db_overrides.get(name, {}))
+        ep_overrides.update({k: v for k, v in body.items() if k in _OVERRIDABLE_FIELDS})
+        db_overrides[name] = ep_overrides
+        await _save_overrides(session, db_overrides)
+
+    # Apply immediately to the in-memory endpoint object.
+    if "resolve_agents" in ep_overrides:
+        ep.resolve_agents = bool(ep_overrides["resolve_agents"])
+
+    logger.info("Endpoint config updated", extra={"endpoint": name, "overrides": ep_overrides})
+    return {"name": name, "overrides": ep_overrides}
+
+
+@router.delete("/config/endpoint/{name}", dependencies=[Depends(require_admin)])
+async def reset_endpoint_config(
+    name: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Remove all DB overrides for an endpoint, reverting to .env defaults."""
+    endpoints = request.app.state.endpoints
+    ep = next((e for e in endpoints if e.name == name), None)
+    if ep is None:
+        raise HTTPException(status_code=404, detail=f"Endpoint '{name}' not found")
+
+    async with session.begin():
+        db_overrides = await _load_overrides(session)
+        db_overrides.pop(name, None)
+        await _save_overrides(session, db_overrides)
+
+    env_defaults: dict = getattr(request.app.state, "endpoint_env_defaults", {})
+    ep_env = env_defaults.get(name, {})
+    if "resolve_agents" in ep_env:
+        ep.resolve_agents = bool(ep_env["resolve_agents"])
+
+    logger.info("Endpoint config reset to .env defaults", extra={"endpoint": name})
+    return {"name": name, "reset": True, "effective": {"resolve_agents": ep.resolve_agents}}
