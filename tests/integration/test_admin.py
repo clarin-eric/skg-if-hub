@@ -32,7 +32,7 @@ async def test_stats_invalid_key(admin_client):
 
 
 async def test_stats_returns_counts(admin_client, monkeypatch):
-    monkeypatch.setattr(settings, "mess_admin_key", "test-key")
+    monkeypatch.setattr(settings, "hub_admin_key", "test-key")
     response = await admin_client.get("/admin/stats", headers={"X-Admin-Key": "test-key"})
     assert response.status_code == 200
     data = response.json()

@@ -9,7 +9,7 @@ To refresh the knowledge graph, run the standalone export script directly:
 
 Authentication:
   All routes in this router use the `require_admin` dependency, which checks the
-  `X-Admin-Key` header against `settings.mess_admin_key`.  Requests with a missing
+  `X-Admin-Key` header against `settings.hub_admin_key`.  Requests with a missing
   or incorrect key receive HTTP 403.
 """
 
@@ -35,10 +35,10 @@ def require_admin(x_admin_key: str = Header(...)) -> None:
     """FastAPI dependency that enforces admin authentication.
 
     Raises HTTP 403 if the `X-Admin-Key` header is missing, empty, or does not
-    match `settings.mess_admin_key`.  Applied via `dependencies=[Depends(require_admin)]`
+    match `settings.hub_admin_key`.  Applied via `dependencies=[Depends(require_admin)]`
     on each admin route.
     """
-    if not settings.mess_admin_key or x_admin_key != settings.mess_admin_key:
+    if not settings.hub_admin_key or x_admin_key != settings.hub_admin_key:
         raise HTTPException(status_code=403, detail="Invalid or missing admin key")
 
 
@@ -58,7 +58,7 @@ async def stats(session: AsyncSession = Depends(get_session)) -> StatsResponse:
     """
     from datetime import UTC, datetime, timedelta
 
-    ttl_cutoff = datetime.now(UTC) - timedelta(hours=settings.mess_cache_ttl_hours)
+    ttl_cutoff = datetime.now(UTC) - timedelta(hours=settings.hub_cache_ttl_hours)
 
     total_objects = await session.scalar(select(func.count()).select_from(DigitalObject))
     total_relationships = await session.scalar(select(func.count()).select_from(Relationship))
@@ -93,7 +93,7 @@ async def stats(session: AsyncSession = Depends(get_session)) -> StatsResponse:
 @router.post("/ingest", dependencies=[Depends(require_admin)])
 async def ingest(
     request: Request,
-    endpoint: str = Query(..., description="Name of the SKG-IF endpoint to ingest from (must match a name in MESS_ENDPOINTS)"),
+    endpoint: str = Query(..., description="Name of the SKG-IF endpoint to ingest from (must match a name in SKGIF_ENDPOINTS)"),
     entity_type: str | None = Query(
         default=None,
         description=(

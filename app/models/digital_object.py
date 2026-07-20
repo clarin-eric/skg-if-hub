@@ -18,7 +18,7 @@ PID deduplication:
 
 Cache freshness:
   `last_checked` is updated on every enrichment pass.  The `/status` and `/enrich`
-  endpoints compare it against `settings.mess_cache_ttl_hours` via `services/cache.py`
+  endpoints compare it against `settings.hub_cache_ttl_hours` via `services/cache.py`
   to decide whether to re-fetch from external APIs.
 
 Raw response storage:

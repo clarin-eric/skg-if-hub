@@ -52,7 +52,7 @@ async def status(
     if obj is None:
         return StatusResponse(pid=pid_value, found=False)
 
-    fresh = is_fresh(obj.last_checked, settings.mess_cache_ttl_hours)
+    fresh = is_fresh(obj.last_checked, settings.hub_cache_ttl_hours)
     return StatusResponse(
         pid=pid_value,
         found=True,

@@ -106,7 +106,7 @@ Minimal HTML UIs are served under `/static` (`browse.html`, `query.html`,
 git clone https://github.com/clarin-eric/skg-if-hub.git
 cd skg-if-hub
 cp .env.example .env
-# edit .env — required: POSTGRES_PASSWORD, MESS_ADMIN_KEY, MESS_ENDPOINTS
+# edit .env — required: POSTGRES_PASSWORD, HUB_ADMIN_KEY, SKGIF_ENDPOINTS
 bash scripts/start.sh
 ```
 

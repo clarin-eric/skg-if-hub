@@ -8,7 +8,7 @@ pooling, persistent TCP connections, and a single point for timeout configuratio
 `app.state` keys (all set during lifespan startup):
   - `source_endpoint`      — SKGIFEndpoint with is_source=True; its products_client is
                              used for PID-based enrichment lookups.  Derived from the
-                             first MESS_ENDPOINTS entry with "is_source": true, or
+                             first SKGIF_ENDPOINTS entry with "is_source": true, or
                              synthesized from the legacy MESS_SOURCE_ENDPOINT config var.
   - `endpoints`            — list[SKGIFEndpoint]: one entry per configured SKG-IF
                              endpoint.  Each may serve any subset of the eight entity
@@ -97,7 +97,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
     _configure_logging()
     logger = logging.getLogger(__name__)
-    logger.info("Starting %s", settings.mess_service_name)
+    logger.info("Starting %s", settings.hub_service_name)
 
     # Build Authorization header for OpenAIRE services if a token is configured.
     openaire_headers = {}
@@ -128,7 +128,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         follow_redirects=True,
     )
 
-    # Build SKGIFEndpoint list from config.  Each entry in MESS_ENDPOINTS describes one
+    # Build SKGIFEndpoint list from config.  Each entry in SKGIF_ENDPOINTS describes one
     # SKG-IF-compliant API that may serve any subset of the eight entity types.
     #
     # Two ways to configure URLs per entry:
@@ -157,9 +157,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         "datasources":   "datasource_client",
     }
 
-    endpoint_configs: list[dict] = json.loads(settings.mess_endpoints)
+    endpoint_configs: list[dict] = json.loads(settings.skgif_endpoints)
 
-    # If the legacy MESS_SOURCE_ENDPOINT var is set and no MESS_ENDPOINTS entry carries
+    # If the legacy MESS_SOURCE_ENDPOINT var is set and no SKGIF_ENDPOINTS entry carries
     # "is_source": true, synthesize a source entry from the legacy config vars so
     # existing deployments continue to work without changing their .env.
     has_explicit_source = any(cfg.get("is_source") for cfg in endpoint_configs if cfg.get("enabled", True))
@@ -296,7 +296,7 @@ def create_app() -> FastAPI:
     object is what Uvicorn serves.
     """
     app = FastAPI(
-        title=settings.mess_service_name,
+        title=settings.hub_service_name,
         description="SKG-IF Hub — enrichment and SPARQL knowledge graph.",
         version="0.1.0",
         lifespan=lifespan,

@@ -1,7 +1,7 @@
 """Cache freshness check — pure functions, no I/O.
 
 A DigitalObject is considered "fresh" if it was enriched (last_checked updated) within
-the configured TTL window (`settings.mess_cache_ttl_hours`, default 48 h).
+the configured TTL window (`settings.hub_cache_ttl_hours`, default 48 h).
 
 If fresh, `run_enrichment` returns cached data immediately without calling any external
 APIs.  If stale, the full enrichment pipeline re-runs and refreshes `last_checked`.

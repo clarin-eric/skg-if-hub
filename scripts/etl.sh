@@ -2,10 +2,10 @@
 set -euo pipefail
 
 API_URL="${MESS_API_URL:-http://localhost:8001}"
-ADMIN_KEY="${MESS_ADMIN_KEY:-}"
+ADMIN_KEY="${HUB_ADMIN_KEY:-}"
 
 if [[ -z "$ADMIN_KEY" ]]; then
-    echo "Error: MESS_ADMIN_KEY environment variable is required."
+    echo "Error: HUB_ADMIN_KEY environment variable is required."
     exit 1
 fi
 

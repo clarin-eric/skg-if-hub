@@ -242,8 +242,8 @@ async def ui_config() -> dict:
     service-specific URLs.  No authentication required.
     """
     return {
-        "service_name": settings.mess_service_name,
-        "source_catalogue_url": settings.mess_source_catalogue_url,
+        "service_name": settings.hub_service_name,
+        "source_catalogue_url": settings.hub_source_catalogue_url,
     }
 
 

@@ -6,7 +6,7 @@ remote SKG-IF endpoints.
 ``SKGIFEndpoint`` models one SKG-IF-compliant API instance.  Any such API may serve
 any subset of the eight SKG-IF entity types; clients are only created for entity
 types whose URL is configured.  See ``main.py`` for how endpoints are built from
-``MESS_ENDPOINTS`` config.
+``SKGIF_ENDPOINTS`` config.
 
 Standard SKG-IF entity type paths (used when ``base_url`` is given):
   /products      — Research Products (datasets, publications, software)
@@ -94,7 +94,7 @@ class SKGIFEndpoint:
     ``base_url`` expansion or a per-type ``*_url`` key).  ``None`` means the endpoint
     does not serve that entity type — callers skip it silently.
 
-    Multiple endpoints may be configured (``MESS_ENDPOINTS``); the hub queries all
+    Multiple endpoints may be configured (``SKGIF_ENDPOINTS``); the hub queries all
     of them for each entity type and deduplicates results by stable PID.
 
     ``is_source`` marks the endpoint used as the primary enrichment source (the one

@@ -406,7 +406,7 @@ async def run_enrichment(
         # -- Step 1: Cache check --------------------------------------------------
         source_obj = await lookup_by_pid(session, pid_type, pid_value)
 
-        if not force and source_obj and is_fresh(source_obj.last_checked, settings.mess_cache_ttl_hours):
+        if not force and source_obj and is_fresh(source_obj.last_checked, settings.hub_cache_ttl_hours):
             related = await _load_relationships(session, source_obj.id)
             return source_obj, related, True
 

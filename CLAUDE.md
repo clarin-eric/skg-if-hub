@@ -12,8 +12,8 @@ in depth and most of it applies here unchanged.
 
 What skg-if-hub adds or changes on top of cessda.mess:
 
-- **Generalised source**: endpoint is no longer CESSDA-specific; any SKG-IF API plugs in via `MESS_ENDPOINTS`
-- **Multi-endpoint config**: `MESS_ENDPOINTS` is a JSON list; the hub queries multiple SKG-IF endpoints simultaneously
+- **Generalised source**: endpoint is no longer CESSDA-specific; any SKG-IF API plugs in via `SKGIF_ENDPOINTS`
+- **Multi-endpoint config**: `SKGIF_ENDPOINTS` is a JSON list; the hub queries multiple SKG-IF endpoints simultaneously
 - **Agent entities**: Person and Organisation are first-class graph nodes, resolved from creator/funder JSONB fields when a stable PID (ORCID, ROR) is present
 - **`/api/query` router + `query.html`**: browse and search remote SKG-IF endpoints directly
 - **API port**: 8000 → **8001** (Docker)
@@ -25,7 +25,7 @@ What skg-if-hub adds or changes on top of cessda.mess:
 ```
 app/
   main.py             — app factory, lifespan (HTTP client setup/teardown), router registration,
-                        SKGIFEndpoint list built from MESS_ENDPOINTS at startup
+                        SKGIFEndpoint list built from SKGIF_ENDPOINTS at startup
   config.py           — pydantic-settings singleton; all config from env vars
   database.py         — SQLAlchemy async engine + session factory
   models/
@@ -97,7 +97,7 @@ docs/
 
 Steps 2–6 run inside one `session.begin()` block, committed atomically.
 
-## Multi-endpoint config (`MESS_ENDPOINTS`)
+## Multi-endpoint config (`SKGIF_ENDPOINTS`)
 
 JSON list; each entry may serve any subset of the 8 entity types:
 
@@ -162,7 +162,7 @@ uv run pytest tests/unit/  # unit only, no Docker
 uv run ruff check app/     # lint
 
 # Docker stack
-cp .env.example .env       # set POSTGRES_PASSWORD and MESS_ADMIN_KEY at minimum
+cp .env.example .env       # set POSTGRES_PASSWORD and HUB_ADMIN_KEY at minimum
 bash scripts/start.sh      # build + start PostgreSQL + API (port 8001)
 
 # QLever (after at least one /enrich call)
@@ -174,8 +174,8 @@ bash scripts/rebuild_qlever.sh   # export triples → build index → start QLev
 | Variable | Notes |
 |----------|-------|
 | `POSTGRES_PASSWORD` | Required |
-| `MESS_ADMIN_KEY` | Required; sent as `X-Admin-Key` to `/admin/*` |
-| `MESS_ENDPOINTS` | JSON list of SKG-IF endpoints |
+| `HUB_ADMIN_KEY` | Required; sent as `X-Admin-Key` to `/admin/*` |
+| `SKGIF_ENDPOINTS` | JSON list of SKG-IF endpoints |
 | `OPENAIRE_ACCESS_TOKEN` | Optional; anonymous = 60 req/hr |
 | `OPENALEX_API_KEY` | Optional; anonymous = ~100 credits/day per IP |
 
